@@ -64,11 +64,12 @@ private:
     unsigned int foundTTEntry = 0;
 
     // Appelé à la fin de chaque itération complète (non interrompue) de
-    // l'iterative deepening, avec la profondeur atteinte, le meilleur
-    // mouvement de cette itération, et le temps écoulé (ms) depuis le début
-    // de evaluate(). Permet à l'appelant (ex: UCI::cmdGo) de rapporter la
-    // progression de la recherche au fil de l'eau plutôt qu'attendre la fin.
-    std::function<void(unsigned int depth, const PieceMoveSession& bestMove, unsigned int elapsedMs)> iterationListener;
+    // l'iterative deepening, avec la profondeur atteinte, le nombre de noeuds
+    // parcourus depuis le début de evaluate(), le meilleur mouvement de cette
+    // itération, et le temps écoulé (ms) depuis le début de evaluate().
+    // Permet à l'appelant (ex: UCI::cmdGo) de rapporter la progression de la
+    // recherche au fil de l'eau plutôt qu'attendre la fin.
+    std::function<void(unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs)> iterationListener;
 
     void startSearching();
 
@@ -160,7 +161,7 @@ public:
 
     Tt* getTt();
 
-    void setIterationListener(std::function<void(unsigned int depth, const PieceMoveSession& bestMove, unsigned int elapsedMs)> listener);
+    void setIterationListener(std::function<void(unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs)> listener);
 
     PieceMoveSession* evaluate(const Fanorona &fanorona) {
         return evaluate(fanorona, false);
@@ -233,7 +234,7 @@ inline Tt* Search::getTt() {
     return playerMemory;
 }
 
-inline void Search::setIterationListener(std::function<void(unsigned int depth, const PieceMoveSession& bestMove, unsigned int elapsedMs)> listener) {
+inline void Search::setIterationListener(std::function<void(unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs)> listener) {
     iterationListener = std::move(listener);
 }
 

@@ -92,12 +92,12 @@ UCI::UCI()
 
     // Rapporte la progression de la recherche au fil de l'iterative
     // deepening (appelé depuis le thread de "go", voir cmdGo) : une ligne
-    // par profondeur atteinte, au même format "bestmove <iteration> <temps>
-    // <mouvements>" que le bestmove final imprimé par cmdGo une fois
+    // par profondeur atteinte, au même format "bestmove <iteration> <noeuds>
+    // <temps> <mouvements>" que le bestmove final imprimé par cmdGo une fois
     // evaluate() terminé (qui peut malgré tout différer légèrement - tirage
     // aléatoire parmi les meilleurs coups à égalité, voir Search::evaluate).
-    search.setIterationListener([](unsigned int depth, const PieceMoveSession& bestMove, unsigned int elapsedMs) {
-        std::cout << "bestmove " << depth << " " << elapsedMs << " " << moveToDisplayString(bestMove) << std::endl;
+    search.setIterationListener([](unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs) {
+        std::cout << "bestmove " << depth << " " << nodes << " " << elapsedMs << " " << moveToDisplayString(bestMove) << std::endl;
     });
 
     std::cout << "Ready, have fun :) !" << std::endl;
@@ -508,10 +508,10 @@ void UCI::cmdHelp()
         "                                          completed iterative-deepening depth, plus a final line\n"
         "                                          once done (which may differ: random tie-break among\n"
         "                                          top-scored moves), both as:\n"
-        "                                            bestmove <iteration> <ms> <moves>\n"
+        "                                            bestmove <iteration> <nodes> <ms> <moves>\n"
         "                                          <moves> is \"<origin>[ >|< <square>]...\": > percute,\n"
         "                                          < aspire, no symbol for a single non-capturing step, e.g.\n"
-        "                                          \"bestmove 3 210 A1 < A2 > B2 > C3\"\n"
+        "                                          \"bestmove 3 41208 210 A1 < A2 > B2 > C3\"\n"
         "                                          \"run\": once done, also play that bestmove on the board\n"
         "                                          (via the same API as \"move\"), instead of only reporting it\n"
         "  stop                                    stop the running search and wait for bestmove\n"

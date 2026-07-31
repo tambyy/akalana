@@ -609,7 +609,7 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
             const auto now = std::chrono::steady_clock::now();
             const unsigned int elapsedMs = (unsigned int) std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
 
-            iterationListener(currentIterativeDeepeningLevel, *(last - 1), elapsedMs);
+            iterationListener(currentIterativeDeepeningLevel, nodesCount, *(last - 1), elapsedMs);
         }
 
         // Vérifier s'il s'agit du premier mouvement
