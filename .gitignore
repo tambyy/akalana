@@ -1,0 +1,10 @@
+build/
+
+# Objets/exécutables compilés en dehors de build/
+*.o
+*.obj
+*.exe
+
+# Artefacts d'OS/éditeurs
+.DS_Store
+Thumbs.db

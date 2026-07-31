@@ -1,0 +1,595 @@
+#include "uci.h"
+#include "notation.h"
+#include "movepicker.h"
+
+#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+// Est-ce que la pièce à piecePosition a au moins un coup possible (ce qui,
+// via la règle de capture obligatoire déjà appliquée par MovePicker, exclut
+// aussi les pièces qui pourraient bouger mais pas capturer si une autre pièce
+// le peut) ? Reprend le principe de l'exemple movablePieces() fourni.
+bool isPieceMovable(const Fanorona& fanorona, Bitboard piecePosition)
+{
+    MovePicker movePicker(fanorona);
+
+    for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+        if (pieceMove.piecePosition == piecePosition) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// La pièce sélectionnée peut-elle se déplacer avec ce vector/percute
+// précisément ? Reprend le principe de l'exemple movableVectors() fourni :
+// on filtre l'itération complète de MovePicker par piecePosition, ce qui
+// fonctionne aussi bien avant (session pas encore ouverte) qu'après le
+// premier pas d'une chaîne de captures.
+bool isMoveLegal(const Fanorona& fanorona, Bitboard piecePosition, Vector vector, bool percute)
+{
+    MovePicker movePicker(fanorona);
+
+    for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+        if (pieceMove.piecePosition == piecePosition && pieceMove.vector == vector && pieceMove.percute == percute) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Toutes les pièces ayant au moins un coup possible, sous forme de bitboard.
+// Reprend l'exemple movablePieces() fourni tel quel.
+Bitboard movablePiecesBitboard(const Fanorona& fanorona)
+{
+    Bitboard pieces = 0ull;
+
+    MovePicker movePicker(fanorona);
+    for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+        pieces |= pieceMove.piecePosition;
+    }
+
+    return pieces;
+}
+
+// Si la partie est terminée, annonce le gagnant ("gameover black"/"gameover
+// white") et retourne true. Fanorona::winner() est un booléen brut côté
+// moteur, mais Search::search l'utilise comme "vrai si les noirs sont
+// gagnants" (il le compare directement à getCurrentPlayerBlack(), qui suit la
+// même convention que tous les autres booléens "...Black" de Fanorona) -
+// c'est cette lecture qu'on assume ici pour choisir "black"/"white".
+bool announceGameOverIfNeeded(const Fanorona& fanorona)
+{
+    if (fanorona.gameOver()) {
+        std::cout << "gameover " << (fanorona.winner() ? "black" : "white") << std::endl;
+        return true;
+    }
+
+    return false;
+}
+
+// Erreurs/diagnostics envoyés sur stderr : en rouge (ANSI SGR) pour les
+// distinguer visuellement des réponses du protocole sur stdout - un terminal
+// qui ne les interprète pas affichera les codes d'échappement tels quels.
+constexpr const char* ANSI_RED = "\x1B[31m";
+constexpr const char* ANSI_RESET = "\x1B[0m";
+
+} // namespace
+
+UCI::UCI()
+{
+    std::cout << "FANORONA AKALANA ..." << std::endl;
+    initMobableBitboard();
+    generateAllOccupations();
+    initAttack();
+    search.setTt(&tt);
+
+    // Rapporte la progression de la recherche au fil de l'iterative
+    // deepening (appelé depuis le thread de "go", voir cmdGo) : une ligne
+    // par profondeur atteinte, au même format "bestmove <iteration> <temps>
+    // <mouvements>" que le bestmove final imprimé par cmdGo une fois
+    // evaluate() terminé (qui peut malgré tout différer légèrement - tirage
+    // aléatoire parmi les meilleurs coups à égalité, voir Search::evaluate).
+    search.setIterationListener([](unsigned int depth, const PieceMoveSession& bestMove, unsigned int elapsedMs) {
+        std::cout << "bestmove " << depth << " " << elapsedMs << " " << moveToDisplayString(bestMove) << std::endl;
+    });
+
+    std::cout << "Ready, have fun :) !" << std::endl;
+}
+
+UCI::~UCI()
+{
+    stopAndJoin();
+}
+
+void UCI::stopAndJoin()
+{
+    if (searchThread.joinable()) {
+        search.stopSearching();
+        searchThread.join();
+    }
+}
+
+void UCI::cmdUfi()
+{
+    std::cout << "id name Fanorona Akalana" << std::endl;
+    std::cout << "id author RAKOTONDRABE Tamby Roméo" << std::endl;
+    std::cout << "ufiok" << std::endl;
+}
+
+void UCI::cmdIsReady()
+{
+    // La Tt et le Search sont déjà construits/reliés (voir UCI::UCI()),
+    // il n'y a donc rien de plus à initialiser avant de répondre.
+    std::cout << "readyok" << std::endl;
+}
+
+void UCI::cmdPosition(std::istringstream& is)
+{
+    stopAndJoin();
+
+    std::string token;
+    is >> token;
+
+    if (token == "startpos") {
+        fanorona.clear();
+        fanorona.addPieces(INITIAL_BLACK_POSITION, true);
+        fanorona.addPieces(INITIAL_WHITE_POSITION, false);
+    } else if (token == "fen") {
+        // Fanorona n'a pas de FEN standard : format minimal maison,
+        // trois jetons décimaux/hexadécimaux (préfixe "0x" accepté) :
+        //   position fen <bitboard_noir> <bitboard_blanc> <trait: b|w>
+        std::string blackToken, whiteToken, turnToken;
+
+        if (!(is >> blackToken >> whiteToken >> turnToken)) {
+            std::cerr << ANSI_RED << "Malformed fen: expected <black> <white> <b|w>" << ANSI_RESET << std::endl;
+            return;
+        }
+
+        try {
+            const Bitboard black = static_cast<Bitboard>(std::stoull(blackToken, nullptr, 0));
+            const Bitboard white = static_cast<Bitboard>(std::stoull(whiteToken, nullptr, 0));
+            const bool blackTurn = !turnToken.empty() && (turnToken[0] == 'b' || turnToken[0] == 'B');
+
+            fanorona.clear();
+            fanorona.addPieces(black, true);
+            fanorona.addPieces(white, false);
+            fanorona.setFirstPlayerBlack(blackTurn);
+        } catch (const std::exception&) {
+            std::cerr << ANSI_RED << "Malformed fen: invalid bitboard literal" << ANSI_RESET << std::endl;
+            return;
+        }
+    } else {
+        std::cerr << ANSI_RED << "Unknown position subcommand: " << token << ANSI_RESET << std::endl;
+        return;
+    }
+
+    if (is >> token && token == "moves") {
+        std::string moveToken;
+        PieceMoveSession session;
+
+        while (is >> moveToken) {
+            if (!findMoveByString(fanorona, moveToken, session)) {
+                std::cerr << ANSI_RED << "Illegal move: " << moveToken << ANSI_RESET << std::endl;
+                break;
+            }
+
+            applySession(fanorona, session);
+        }
+    }
+}
+
+void UCI::cmdGo(std::istringstream& is)
+{
+    stopAndJoin();
+
+    // movetime est une contrainte propre à cet appel de "go" : on repart
+    // sans limite de temps à chaque fois, sauf si celle-ci est redonnée.
+    // "depth" (Search::level) se comporte comme un réglage qui persiste
+    // d'un "go" à l'autre tant qu'il n'est pas redéfini.
+    search.setMaxEvaluationTime(0);
+
+    // "run" : une fois la recherche terminée (naturellement ou via "stop"),
+    // jouer directement le bestmove trouvé sur fanorona au lieu de se
+    // contenter de l'annoncer - via applySession(), la même API interactive
+    // que "position ... moves ..." (setSelectedPiecePosition/
+    // moveSelectedPiece/closeMovementsSession).
+    bool run = false;
+
+    std::string token;
+    while (is >> token) {
+        if (token == "time") {
+            int milliseconds = 0;
+            is >> milliseconds;
+            search.setMaxEvaluationTime(milliseconds);
+        } else if (token == "depth") {
+            int depth = 0;
+            is >> depth;
+            // Search::setLevel ne borne qu'au-dessus (max 32) : une
+            // profondeur <= 0 laisserait la boucle d'iterative deepening ne
+            // tourner aucune fois et Search::evaluate lirait un résultat non
+            // initialisé. On protège ici l'entrée venant du protocole texte.
+            search.setLevel(std::min(std::max(depth, 1), 16));
+        } else if (token == "run") {
+            run = true;
+        }
+    }
+
+    searchThread = std::thread([this, run]() {
+        PieceMoveSession* best = search.evaluate(fanorona);
+        std::cout << "search stop" << std::endl;
+        
+        if (run) {
+            applySession(fanorona, *best);
+            announceGameOverIfNeeded(fanorona);
+        }
+    });
+}
+
+void UCI::cmdSetOption(std::istringstream& is)
+{
+    // fanorona est partagée avec le thread de recherche (Search::evaluate en
+    // copie une partie au tout début) : s'assurer qu'aucune recherche n'est
+    // en train de démarrer avant de la modifier ici.
+    stopAndJoin();
+
+    std::string token, name, value;
+
+    // setoption name <name> value <value>
+    is >> token >> name >> token >> value;
+
+    std::transform(value.begin(), value.end(), value.begin(),
+                    [](unsigned char c) { return std::tolower(c); });
+
+    if (name == "mode") {
+        fanorona.setMode(value == "vela" ? MODE_VELA : MODE_RIATRA);
+    } else if (name == "first") {
+        // Choisit qui joue en premier (et donc, à qui c'est le tour tout de
+        // suite : setFirstPlayerBlack met aussi currentPlayerBlack à jour).
+        fanorona.setFirstPlayerBlack(value == "black");
+    }
+}
+
+// Combine setSelectedPiecePosition/moveSelectedPiece/closeMovementsSession
+// sous un seul verbe "move", avec 3 sous-commandes chaînables sur une même
+// ligne ou envoyées une par une sur des lignes séparées (l'état - pièce
+// sélectionnée, session ouverte - vit dans fanorona entre deux appels) :
+//
+//   move from <case>                 - setSelectedPiecePosition
+//   move to <case> [p|a]             - moveSelectedPiece ; la lettre est
+//                                       optionnelle, déduite automatiquement
+//                                       sauf ambiguïté réelle (percute ET
+//                                       aspire légaux pour ce vecteur)
+//   move percute <case>              - équivalent à "to <case> p" (explicite)
+//   move aspire <case>               - équivalent à "to <case> a" (explicite)
+//   move stop                        - closeMovementsSession
+//   move check <case> [p|a]          - aperçu : Fanorona::removedPieces sans
+//                                       déplacer la pièce (letter optionnelle,
+//                                       défaut aspire) ; PAS validé par
+//                                       MovePicker, contrairement à to/percute
+//                                       /aspire (ancien "removedpieces")
+//
+// ex: "move from A1 to B2 to C1 stop", "move from A1 percute B2 aspire C1
+// stop", ou séparément "move from A1" puis "move to B2" (ou "move percute
+// B2") puis "move to C1" puis "move stop".
+void UCI::cmdMove(std::istringstream& is)
+{
+    stopAndJoin();
+
+    std::string subToken;
+    while (is >> subToken) {
+        if (subToken == "from") {
+            std::string squareToken;
+            is >> squareToken;
+
+            const Bitboard square = stringToSquare(squareToken);
+            if (square == 0ull) {
+                std::cerr << ANSI_RED << "Invalid square: " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            if (fanorona.isMovementSessionOpened()) {
+                std::cerr << ANSI_RED << "Cannot select: a movement session is already open (move to/stop first)" << ANSI_RESET << std::endl;
+                return;
+            }
+
+            if (!isPieceMovable(fanorona, square)) {
+                std::cerr << ANSI_RED << "Illegal selection: no legal move for the piece at " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            // Garanti true ici (aucune session ouverte, cf. vérification ci-dessus).
+            fanorona.setSelectedPiecePosition(square);
+            std::cout << "selectok" << std::endl;
+        } else if (subToken == "to" || subToken == "percute" || subToken == "aspire" || subToken == ">" || subToken == "<") {
+            std::string squareToken;
+            is >> squareToken;
+
+            const Bitboard dest = stringToSquare(squareToken);
+            if (dest == 0ull) {
+                std::cerr << ANSI_RED << "Invalid square: " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            const Bitboard origin = fanorona.getSelectedPieceCurrentPosition();
+            const Vector vector = vectorBetween(origin, dest);
+
+            if (vector == NULL_VECTOR) {
+                std::cerr << ANSI_RED << "Illegal move: " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            // "percute"/">" et "aspire"/"<" sont des synonymes explicites de
+            // "to <case> p"/"to <case> a" : le type de capture est déjà donné
+            // par le verbe, pas besoin de regarder plus loin dans le flux.
+            bool hasExplicitLetter = subToken != "to";
+            bool explicitPercute = subToken == "percute" || subToken == ">";
+
+            if (subToken == "to") {
+                // La lettre p|a est optionnelle : on regarde le jeton suivant,
+                // et on le remet dans le flux (seekg) si ce n'en est pas une -
+                // ni les mots-clés from/to/percute/aspire/stop, ni ">"/"<", ne
+                // peuvent être confondus avec "p"/"a".
+                const std::streampos savedPos = is.tellg();
+                std::string letterToken;
+                const bool peeked = static_cast<bool>(is >> letterToken);
+                is.clear();
+
+                if (peeked && letterToken.size() == 1 &&
+                    (letterToken[0] == 'p' || letterToken[0] == 'P' || letterToken[0] == 'a' || letterToken[0] == 'A')) {
+                    hasExplicitLetter = true;
+                    explicitPercute = (letterToken[0] == 'p' || letterToken[0] == 'P');
+                } else if (peeked) {
+                    is.seekg(savedPos);
+                }
+            }
+
+            bool percute;
+
+            if (hasExplicitLetter) {
+                percute = explicitPercute;
+
+                if (!isMoveLegal(fanorona, origin, vector, percute)) {
+                    std::cerr << ANSI_RED << "Illegal move: " << squareToken << " " << (percute ? "percute" : "aspire") << ANSI_RESET << std::endl;
+                    return;
+                }
+            } else {
+                const bool percuteLegal = isMoveLegal(fanorona, origin, vector, true);
+                const bool aspireLegal = isMoveLegal(fanorona, origin, vector, false);
+
+                if (percuteLegal && aspireLegal) {
+                    std::cerr << ANSI_RED << "Ambiguous move to " << squareToken
+                              << ": both percute and aspire capture are legal here, specify \"percute "
+                              << squareToken << "\" or \"aspire " << squareToken << "\"" << ANSI_RESET << std::endl;
+                    return;
+                } else if (percuteLegal) {
+                    percute = true;
+                } else if (aspireLegal) {
+                    percute = false;
+                } else {
+                    std::cerr << ANSI_RED << "Illegal move: " << squareToken << ANSI_RESET << std::endl;
+                    return;
+                }
+            }
+
+            const Bitboard removed = fanorona.moveSelectedPiece(vector, percute);
+            std::cout << "removed " << squaresToString(removed) << std::endl;
+
+            if (!fanorona.isMovementSessionOpened()) {
+                std::cout << "move stop" << std::endl;
+            }
+
+            if (announceGameOverIfNeeded(fanorona)) {
+                return;
+            }
+        } else if (subToken == "stop") {
+            const bool wasOpen = fanorona.closeMovementsSession();
+            if (wasOpen) {
+                std::cout << "move stop" << std::endl;
+            }
+
+            if (announceGameOverIfNeeded(fanorona)) {
+                return;
+            }
+        } else if (subToken == "check") {
+            // Aperçu seul (ancien "removedpieces") : n'appelle pas
+            // moveSelectedPiece, ne mute rien, et n'est PAS validé par
+            // MovePicker - contrairement à to/percute/aspire, il rapporte ce
+            // qu'un vecteur/percute donné éliminerait même hors chemin légal.
+            std::string squareToken;
+            is >> squareToken;
+
+            const Bitboard dest = stringToSquare(squareToken);
+            if (dest == 0ull) {
+                std::cerr << ANSI_RED << "Invalid square: " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            const Vector vector = vectorBetween(fanorona.getSelectedPieceCurrentPosition(), dest);
+            if (vector == NULL_VECTOR) {
+                std::cerr << ANSI_RED << "Invalid destination for the selected piece: " << squareToken << ANSI_RESET << std::endl;
+                return;
+            }
+
+            // Lettre p|a optionnelle (défaut : aspire), avec le même peek
+            // que "to" pour ne pas avaler le sous-token suivant sur la ligne.
+            bool percute = false;
+
+            const std::streampos savedPos = is.tellg();
+            std::string letterToken;
+            const bool peeked = static_cast<bool>(is >> letterToken);
+            is.clear();
+
+            if (peeked && letterToken.size() == 1 &&
+                (letterToken[0] == 'p' || letterToken[0] == 'P' || letterToken[0] == 'a' || letterToken[0] == 'A')) {
+                percute = (letterToken[0] == 'p' || letterToken[0] == 'P');
+            } else if (peeked) {
+                is.seekg(savedPos);
+            }
+
+            std::cout << "check " << squaresToString(fanorona.removedPieces(vector, percute)) << std::endl;
+        } else {
+            std::cerr << ANSI_RED << "Unknown move subcommand: " << subToken << ANSI_RESET << std::endl;
+            return;
+        }
+    }
+}
+
+// Requêtes sur la pièce actuellement sélectionnée, chaînables comme pour
+// "move" (ex: "selected to from moving position") ou envoyées une par une :
+//
+//   selected to        - destinations possibles (movablepositions), via
+//                         MovePicker filtré par piecePosition, comme
+//                         movableVectors()
+//   selected from       - cases déjà parcourues cette chaîne (getTraveledPositions)
+//   selected moving      - une chaîne de captures est-elle en cours (isMovementSessionOpened)
+//   selected position    - case actuelle de la pièce sélectionnée (getSelectedPieceCurrentPosition)
+void UCI::cmdSelected(std::istringstream& is)
+{
+    // getSelectedPieceCurrentPosition() (== isMovementSessionOpened()) n'est non-nul que
+    // si une pièce a été sélectionnée ET a déjà bougé au moins une fois cette
+    // chaîne ; sans ça, les sous-commandes ci-dessous n'ont rien à rapporter.
+    if (!fanorona.getSelectedPieceCurrentPosition()) {
+        std::cerr << ANSI_RED << "No piece selected: use \"move from <square>\" first" << ANSI_RESET << std::endl;
+        return;
+    }
+
+    std::string subToken;
+    while (is >> subToken) {
+        if (subToken == "to") {
+            const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+            Bitboard destinations = 0ull;
+
+            MovePicker movePicker(fanorona);
+            for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+                if (pieceMove.piecePosition == selected) {
+                    destinations |= movePosition(selected, pieceMove.vector);
+                }
+            }
+
+            std::cout << "to " << squaresToString(destinations) << std::endl;
+        } else if (subToken == "from") {
+            std::cout << "from " << squaresToString(fanorona.getTraveledPositions()) << std::endl;
+        } else if (subToken == "moving") {
+            std::cout << "moving " << (fanorona.isMovementSessionOpened() ? "true" : "false") << std::endl;
+        } else if (subToken == "position") {
+            const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+            std::cout << "position " << (selected == 0ull ? "none" : squareToString(selected)) << std::endl;
+        } else {
+            std::cerr << ANSI_RED << "Unknown selected subcommand: " << subToken << ANSI_RESET << std::endl;
+            return;
+        }
+    }
+}
+
+void UCI::cmdMovablePieces()
+{
+    std::cout << "movable " << squaresToString(movablePiecesBitboard(fanorona)) << std::endl;
+}
+
+void UCI::cmdHelp()
+{
+    std::cout <<
+        "Akalana UFI (Fanorona UCI-like) commands:\n"
+        "\n"
+        "  ufi                                    identify the engine, replies \"fucok\"\n"
+        "  isready                                replies \"readyok\"\n"
+        "  ucinewgame                             reset the board to the start position, clear the Tt\n"
+        "  position startpos [moves <move> ...]   load the start position, then replay full moves\n"
+        "  position fen <black> <white> <b|w>\n"
+        "                [moves <move> ...]       load an arbitrary bitboard pair + side to move\n"
+        "  go [movetime <ms>] [depth <n>] [run]    search in the background; prints one progress line per\n"
+        "                                          completed iterative-deepening depth, plus a final line\n"
+        "                                          once done (which may differ: random tie-break among\n"
+        "                                          top-scored moves), both as:\n"
+        "                                            bestmove <iteration> <ms> <moves>\n"
+        "                                          <moves> is \"<origin>[ >|< <square>]...\": > percute,\n"
+        "                                          < aspire, no symbol for a single non-capturing step, e.g.\n"
+        "                                          \"bestmove 3 210 A1 < A2 > B2 > C3\"\n"
+        "                                          \"run\": once done, also play that bestmove on the board\n"
+        "                                          (via the same API as \"move\"), instead of only reporting it\n"
+        "  stop                                    stop the running search and wait for bestmove\n"
+        "  setoption name mode value riatra|vela   force Riatra/Vela mode\n"
+        "  setoption name first value black|white  choose who plays first (and whose turn now)\n"
+        "\n"
+        "  move from <square>                     select a piece (must have a legal move)\n"
+        "  move to <square> [p|a]                 move it; p/a optional, auto-detected unless ambiguous\n"
+        "  move percute <square>                  same as \"to <square> p\", spelled out (alias: \">\")\n"
+        "  move aspire <square>                   same as \"to <square> a\", spelled out (alias: \"<\")\n"
+        "  move stop                              end the current capture chain\n"
+        "  move check <square> [p|a]              preview only: what capturing there would remove\n"
+        "                                          (not validated - unlike to/percute/aspire; p/a\n"
+        "                                          optional, defaults to aspire)\n"
+        "                                          (all of the above chain on one line, e.g.\n"
+        "                                           \"move from A1 to B2 to C3 stop\")\n"
+        "                                          if a move (or \"go run\") ends the game, prints\n"
+        "                                          \"gameover black\"/\"gameover white\" automatically\n"
+        "\n"
+        "  selected to                            destinations the selected piece can move to\n"
+        "  selected from                          squares already crossed this capture chain\n"
+        "  selected moving                        is a capture chain currently open\n"
+        "  selected position                      current square of the selected piece\n"
+        "                                          (chainable like move, e.g. \"selected to position\")\n"
+        "  movable                                squares with at least one legal move\n"
+        "  d                                       print the board (blue B / yellow W, ANSI terminal)\n"
+        "\n"
+        "  help, ?                                this message\n"
+        "  quit                                   stop any running search and exit\n"
+        "\n"
+        "Square notation: <row A-E><column 1-9>, e.g. \"A1\"..\"E9\". A full move is\n"
+        "<origin><dest1><letter1><dest2><letter2>...\n"
+        << std::flush;
+}
+
+void UCI::loop()
+{
+    std::string line, token;
+
+    while (std::getline(std::cin, line)) {
+        std::istringstream is(line);
+        is >> std::skipws >> token;
+
+        if (token == "quit") {
+            stopAndJoin();
+            break;
+        } else if (token == "ufi") {
+            cmdUfi();
+        } else if (token == "isready") {
+            cmdIsReady();
+        } else if (token == "ucinewgame") {
+            stopAndJoin();
+            fanorona = Fanorona();
+            tt.clear();
+        } else if (token == "position") {
+            cmdPosition(is);
+        } else if (token == "go") {
+            cmdGo(is);
+        } else if (token == "stop") {
+            stopAndJoin();
+        } else if (token == "setoption") {
+            cmdSetOption(is);
+        } else if (token == "move") {
+            cmdMove(is);
+        } else if (token == "selected") {
+            cmdSelected(is);
+        } else if (token == "movable") {
+            cmdMovablePieces();
+        } else if (token == "d") {
+            // Affiche le plateau courant (lecture seule, pas de stopAndJoin :
+            // une recherche en cours ne touche jamais ce fanorona après sa
+            // copie initiale dans Search::evaluate, voir "Threading model").
+            // colorize=true : "d" est destinée à un terminal humain.
+            std::cout << fanorona.toString(true) << std::endl;
+        } else if (token == "help" || token == "?") {
+            cmdHelp();
+        } else if (!token.empty()) {
+            std::cerr << ANSI_RED << "Unknown command: " << token << ANSI_RESET << std::endl;
+        }
+    }
+}
