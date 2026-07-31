@@ -34,7 +34,7 @@ private:
 
     /**
      * @brief maxEvaluationTime
-     *        Temps d'évaluation maximum en microsecond
+     *        Temps d'évaluation maximum en millisecond
      */
     std::chrono::time_point<std::chrono::steady_clock, std::chrono::nanoseconds> startTime;
     unsigned int maxEvaluationTime = 0;
@@ -239,13 +239,17 @@ inline void Search::setIterationListener(std::function<void(unsigned int depth, 
 }
 
 inline void Search::adjustMaxNodesToExplore() {
-    if (maxEvaluationTime > 0) {
-        std::chrono::time_point<std::chrono::steady_clock, std::chrono::nanoseconds> endTime = std::chrono::steady_clock::now();
-        auto duration = (std::chrono::duration_cast<std::chrono::microseconds>(endTime - startTime)).count();
-        if (duration >= 10000) {
-            maxNodesCountToExplore = (((double) maxEvaluationTime * 1000) / (double) duration) * nodesCount;
-        }
+    if (maxEvaluationTime <= 0) {
+        return;
     }
+
+    std::chrono::time_point<std::chrono::steady_clock, std::chrono::nanoseconds> endTime = std::chrono::steady_clock::now();
+    auto duration = (std::chrono::duration_cast<std::chrono::microseconds>(endTime - startTime)).count();
+    if (duration < 10000) {
+        return;
+    }
+
+    maxNodesCountToExplore = (((double) maxEvaluationTime * 1000) / (double) duration) * nodesCount;
 }
 
 inline int Search::getFoundTTEntry() const

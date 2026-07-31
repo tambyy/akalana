@@ -47,6 +47,7 @@ A minimal, chess-UCI-inspired command set, implemented in [uci.h](uci.h)/[uci.cp
 | `setoption name mode value riatra\|vela` | Calls `Fanorona::setMode` — for testing the Vela endgame rule directly. |
 | `setoption name first value black\|white` | Calls `Fanorona::setFirstPlayerBlack` — chooses who plays first. Also sets whose turn it is *right now* to the same value, since `setFirstPlayerBlack` updates `currentPlayerBlack` too. |
 | `d` | Non-standard (borrowed from Stockfish's own debug command): prints `Fanorona::toString(true)` — a grid with column headers `1`-`9` and row headers `A`-`E` (same notation as `move`, see below), one space-separated character per point: `B`/`W` for a black/white piece (blue/yellow via ANSI SGR codes — a terminal that doesn't interpret them will show the raw escape sequences), `*` for an empty LAKA point (8-direction), `+` for an empty FOINA point (4-direction). Read-only, safe to call while a search is running. |
+| `display live` / `display classic` | Non-standard: toggles a live, non-scrolling terminal display — see "Live display mode" below. `classic` (scrolling, the historical behavior) is the default. |
 | `help` / `?` | Non-standard: prints a summary of every command below, for manual/interactive use (`UCI::cmdHelp`). |
 | `quit` | Stops any running search and exits the loop. |
 
@@ -73,6 +74,17 @@ Example: `move from A1 to B2 to C3 stop` is equivalent to sending `move from A1`
 ### Automatic game-over announcement
 
 Whenever `move` (`to`/`percute`/`aspire`/`stop`) or `go run` (see below) leaves the game over, a `gameover black`/`gameover white` line is printed automatically (`announceGameOverIfNeeded()`, an anonymous-namespace helper in `uci.cpp`) — no need to poll for it separately. It maps `Fanorona::winner()`'s raw boolean to a color under the same assumption `Search::search` relies on: `winner()` compared directly against `getCurrentPlayerBlack()` only makes sense if `winner()` itself follows the same "true = black" convention as every other `...Black`-suffixed boolean in `Fanorona` — so `winner() == true` prints `black`, `false` prints `white`.
+
+### Live display mode
+
+`display live`/`display classic` switch between two ways of rendering everything written to `std::cout`/`std::cerr`, implemented by `LiveDisplayStreambuf` (file-scope, not anonymous-namespace, class in `uci.cpp` — `uci.h` only forward-declares it since `UCI` just holds a pointer):
+
+- **classic** (default): normal scrolling terminal output, exactly the historical behavior.
+- **live**: `UCI::cmdDisplay` swaps `std::cout`/`std::cerr`'s `rdbuf()` for a `LiveDisplayStreambuf` instance. That streambuf buffers characters until a `'\n'`, then clears the screen (`\x1B[2J\x1B[H`) and redraws `fanorona.toString(true)` (always current, since it re-renders at redraw time, not from a cached snapshot) followed by *only that last line* — so the board stays pinned at the top and each new line of output replaces the previous one instead of scrolling. `UCI::loop()` also calls `clearLastOutput()` right after reading each line of input, before dispatching it, clearing the previous response so the board is shown alone for a moment between input and output — matching the "erase after new output, and after new input" behavior that was asked for.
+
+Two things worth knowing if you touch this:
+- Because every `'\n'`-terminated write is treated as its own "output" to display, a multi-line response (`help`, or `d` itself, whose own multi-line board briefly flashes line-by-line under the *pinned* board before settling on just its last row) ends up showing only its *last* line once redraws settle, not the whole response. This is a deliberate reading of "replace the previous one on every new output," not a bug — ask if per-command batching (show everything a command printed, not just its last line) is wanted instead.
+- `LiveDisplayStreambuf::redraw()` must never write through `std::cout`/`std::cerr` (which is itself, while live mode is active) — that would re-enter `overflow()` on the same object while its own mutex is already held. It writes directly via `std::fwrite`/`std::fflush(stdout)` instead, bypassing the C++ stream layer entirely. The mutex itself exists because the search thread launched by `go` writes to `std::cout` too (`bestmove` progress lines) — without it, the multi-part "clear + redraw" sequence could interleave garbled between the search thread and the main thread. `UCI::cmdDisplay` also calls `stopAndJoin()` before touching the streambuf wiring at all (entering *or* leaving live mode), for the same reason `cmdPosition`/`cmdSetOption` do — swapping/deleting the streambuf while that thread might still be mid-write would be a use-after-free.
 
 ### Read-only query commands
 

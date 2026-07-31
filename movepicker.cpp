@@ -90,17 +90,17 @@ MovePicker::MovePicker(const Fanorona& scene) {
 bool MovePicker::nextMove(PieceMove& move) {
     while (currentVectorMoves == 0) {
         if (++pickIndex >= 8) {
-            if (canCacthPiece) {
-                if (pickPercuteMoves) {
-                    return false;
-                } else {
-                    pickIndex = 0;
-                    pickPercuteMoves = true;
-                    currentMovablePieces = movablePercutingPieces;
-                }
-            } else {
+            if (!canCacthPiece) {
                 return false;
             }
+        
+            if (pickPercuteMoves) {
+                return false;
+            }
+            
+            pickIndex = 0;
+            pickPercuteMoves = true;
+            currentMovablePieces = movablePercutingPieces;
         }
 
         currentVectorMoves = currentMovablePieces[pickIndex];

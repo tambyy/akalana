@@ -4,8 +4,91 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+
+// Backend de std::cout/std::cerr pour le mode d'affichage "live" (voir
+// UCI::cmdDisplay) : au lieu de laisser le terminal accumuler un défilement
+// sans fin, chaque ligne complète (caractère '\n') efface l'écran et
+// réaffiche le plateau (fanorona, toujours à jour) suivi de cette dernière
+// ligne. Portée globale (pas anonyme) : UCI::liveStreambuf n'en a qu'une
+// déclaration avancée dans uci.h, elle doit donc désigner exactement ce type.
+//
+// Thread-safe (mutex) : le thread de recherche lancé par "go" écrit aussi
+// sur std::cout/std::cerr pendant que le thread principal peut faire de même
+// (ex: une commande "d" tapée pendant la recherche) - sans quoi la séquence
+// "effacer + réafficher" (plusieurs écritures distinctes) pourrait s'entrelacer
+// de façon illisible entre les deux threads.
+class LiveDisplayStreambuf : public std::streambuf {
+public:
+    explicit LiveDisplayStreambuf(const Fanorona& fanorona) : fanorona(fanorona) {}
+
+    // Efface l'écran et réaffiche le plateau seul (dernière ligne vide) -
+    // appelé juste après qu'une commande a été saisie, avant son traitement.
+    void clearLastOutput()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        lineBuffer.clear();
+        lastLine.clear();
+        redraw("");
+    }
+
+    // Redessine avec la dernière ligne déjà affichée inchangée, mais un
+    // plateau recalculé sur son état actuel - utilisé quand fanorona change
+    // sans qu'une nouvelle ligne de sortie ne le déclenche naturellement
+    // ensuite (ex: "go run", qui applique le coup après avoir déjà imprimé
+    // "search stop"/"gameover ...", donc sans plus rien écrire derrière).
+    void refresh()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        redraw(lastLine);
+    }
+
+protected:
+    int overflow(int ch) override
+    {
+        if (ch == std::char_traits<char>::eof()) {
+            return ch;
+        }
+
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (ch == '\n') {
+            redraw(lineBuffer);
+            lineBuffer.clear();
+        } else {
+            lineBuffer += static_cast<char>(ch);
+        }
+
+        return ch;
+    }
+
+private:
+    // N'écrit jamais via std::cout/std::cerr (qui pointent justement vers ce
+    // streambuf tant que le mode live est actif) : ça re-déclencherait
+    // overflow() sur l'objet courant pendant que son mutex est déjà tenu par
+    // l'appelant - std::fwrite sur le FILE* C stdout est indépendant.
+    void redraw(const std::string& line)
+    {
+        lastLine = line;
+
+        std::string screen = "\x1B[2J\x1B[H";
+        screen += fanorona.toString(true);
+        screen += '\n';
+        screen += lastLine;
+        screen += '\n';
+
+        std::fwrite(screen.data(), 1, screen.size(), stdout);
+        std::fflush(stdout);
+    }
+
+    const Fanorona& fanorona;
+    std::string lineBuffer;
+    std::string lastLine;
+    std::mutex mutex;
+};
 
 namespace {
 
@@ -106,6 +189,7 @@ UCI::UCI()
 UCI::~UCI()
 {
     stopAndJoin();
+    disableLiveDisplay();
 }
 
 void UCI::stopAndJoin()
@@ -228,6 +312,15 @@ void UCI::cmdGo(std::istringstream& is)
         if (run) {
             applySession(fanorona, *best);
             announceGameOverIfNeeded(fanorona);
+
+            // "search stop"/"gameover ..." ci-dessus ont déjà déclenché un
+            // réaffichage, mais AVANT (ou avec) l'état d'AVANT ce coup pour
+            // le premier, puisque applySession() n'a lieu qu'après. Sans ce
+            // réaffichage supplémentaire, le plateau resterait périmé en
+            // mode live tant qu'aucune nouvelle ligne n'est imprimée.
+            if (liveDisplay) {
+                liveStreambuf->refresh();
+            }
         }
     });
 }
@@ -461,36 +554,86 @@ void UCI::cmdSelected(std::istringstream& is)
     }
 
     std::string subToken;
-    while (is >> subToken) {
-        if (subToken == "to") {
-            const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
-            Bitboard destinations = 0ull;
 
-            MovePicker movePicker(fanorona);
-            for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
-                if (pieceMove.piecePosition == selected) {
-                    destinations |= movePosition(selected, pieceMove.vector);
+    if (!(is >> subToken)) {
+        const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+        std::cout << "selected pos " << (selected == 0ull ? "none" : squareToString(selected)) << std::endl;
+    } else {
+        do {
+            if (subToken == "to") {
+                const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+                Bitboard destinations = 0ull;
+
+                MovePicker movePicker(fanorona);
+                for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+                    if (pieceMove.piecePosition == selected) {
+                        destinations |= movePosition(selected, pieceMove.vector);
+                    }
                 }
-            }
 
-            std::cout << "to " << squaresToString(destinations) << std::endl;
-        } else if (subToken == "from") {
-            std::cout << "from " << squaresToString(fanorona.getTraveledPositions()) << std::endl;
-        } else if (subToken == "moving") {
-            std::cout << "moving " << (fanorona.isMovementSessionOpened() ? "true" : "false") << std::endl;
-        } else if (subToken == "position") {
-            const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
-            std::cout << "position " << (selected == 0ull ? "none" : squareToString(selected)) << std::endl;
-        } else {
-            std::cerr << ANSI_RED << "Unknown selected subcommand: " << subToken << ANSI_RESET << std::endl;
-            return;
-        }
+                std::cout << "selected to " << squaresToString(destinations) << std::endl;
+            } else if (subToken == "from") {
+                std::cout << "selected from " << squaresToString(fanorona.getTraveledPositions()) << std::endl;
+            } else if (subToken == "moving") {
+                std::cout << "selected moving " << (fanorona.isMovementSessionOpened() ? "true" : "false") << std::endl;
+            } else if (subToken == "pos") {
+                const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+                std::cout << "selected pos " << (selected == 0ull ? "none" : squareToString(selected)) << std::endl;
+            } else {
+                std::cerr << ANSI_RED << "Unknown selected subcommand: " << subToken << ANSI_RESET << std::endl;
+                return;
+            }
+        } while (is >> subToken);
     }
 }
 
 void UCI::cmdMovablePieces()
 {
     std::cout << "movable " << squaresToString(movablePiecesBitboard(fanorona)) << std::endl;
+}
+
+// display live      - plateau toujours affiché en haut, dernière ligne de
+//                      sortie seule en dessous (voir LiveDisplayStreambuf)
+// display classic    - défilement normal (comportement historique), défaut
+void UCI::cmdDisplay(std::istringstream& is)
+{
+    // Bascule std::cout/std::cerr vers/depuis liveStreambuf, et le détruit
+    // en repassant en "classic" : le thread de recherche lancé par "go"
+    // écrit aussi sur ces flux, donc s'assurer qu'aucune recherche n'est en
+    // cours avant d'y toucher (même raisonnement que cmdPosition/cmdSetOption).
+    stopAndJoin();
+
+    std::string mode;
+    is >> mode;
+
+    if (mode == "live") {
+        if (!liveDisplay) {
+            liveDisplay = true;
+            liveStreambuf = new LiveDisplayStreambuf(fanorona);
+            originalCoutBuf = std::cout.rdbuf(liveStreambuf);
+            originalCerrBuf = std::cerr.rdbuf(liveStreambuf);
+
+            liveStreambuf->clearLastOutput();
+        }
+    } else if (mode == "classic") {
+        disableLiveDisplay();
+    } else {
+        std::cerr << ANSI_RED << "Unknown display mode: " << mode << " (expected live|classic)" << ANSI_RESET << std::endl;
+    }
+}
+
+void UCI::disableLiveDisplay()
+{
+    if (!liveDisplay) {
+        return;
+    }
+
+    std::cout.rdbuf(originalCoutBuf);
+    std::cerr.rdbuf(originalCerrBuf);
+
+    delete liveStreambuf;
+    liveStreambuf = nullptr;
+    liveDisplay = false;
 }
 
 void UCI::cmdHelp()
@@ -538,6 +681,9 @@ void UCI::cmdHelp()
         "                                          (chainable like move, e.g. \"selected to position\")\n"
         "  movable                                squares with at least one legal move\n"
         "  d                                       print the board (blue B / yellow W, ANSI terminal)\n"
+        "  display live                           pin the board at top, replace the last output line\n"
+        "                                          on every new one instead of scrolling (ANSI terminal)\n"
+        "  display classic                        back to normal scrolling output (default)\n"
         "\n"
         "  help, ?                                this message\n"
         "  quit                                   stop any running search and exit\n"
@@ -552,6 +698,10 @@ void UCI::loop()
     std::string line, token;
 
     while (std::getline(std::cin, line)) {
+        if (liveDisplay) {
+            liveStreambuf->clearLastOutput();
+        }
+
         std::istringstream is(line);
         is >> std::skipws >> token;
 
@@ -580,6 +730,8 @@ void UCI::loop()
             cmdSelected(is);
         } else if (token == "movable") {
             cmdMovablePieces();
+        } else if (token == "display") {
+            cmdDisplay(is);
         } else if (token == "d") {
             // Affiche le plateau courant (lecture seule, pas de stopAndJoin :
             // une recherche en cours ne touche jamais ce fanorona après sa
@@ -592,4 +744,6 @@ void UCI::loop()
             std::cerr << ANSI_RED << "Unknown command: " << token << ANSI_RESET << std::endl;
         }
     }
+
+    disableLiveDisplay();
 }

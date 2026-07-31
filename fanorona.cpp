@@ -152,6 +152,7 @@ std::string Fanorona::toString(bool colorize) const {
     // Codes ANSI SGR (colorize=true uniquement) : 34=bleu pour les noires,
     // 33=jaune pour les blanches, 0=reset - un terminal qui ne les interprète
     // pas les affichera tels quels, d'où le paramètre désactivé par défaut.
+    constexpr const char* ANSI_GREEN = "\x1B[32m";
     constexpr const char* ANSI_BLUE = "\x1B[34m";
     constexpr const char* ANSI_YELLOW = "\x1B[33m";
     constexpr const char* ANSI_RESET = "\x1B[0m";
@@ -180,9 +181,13 @@ std::string Fanorona::toString(bool colorize) const {
                 result += 'W';
                 if (colorize) result += ANSI_RESET;
             } else if (position & LAKA) {
+                if (colorize && (position & traveledPositions)) result += ANSI_GREEN;
                 result += '*';
+                if (colorize) result += ANSI_RESET;
             } else {
+                if (colorize && (position & traveledPositions)) result += ANSI_GREEN;
                 result += '+';
+                if (colorize) result += ANSI_RESET;
             }
 
             result += ' ';

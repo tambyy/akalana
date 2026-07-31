@@ -2,12 +2,17 @@
 #define UCI_H
 
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <thread>
 
 #include "fanorona.h"
 #include "search.h"
 #include "tt.h"
+
+// Défini dans uci.cpp : backend de std::cout/std::cerr pour le mode
+// d'affichage "live" (voir UCI::cmdDisplay).
+class LiveDisplayStreambuf;
 
 /**
  * Interface texte inspirée du protocole UCI (Universal Chess Interface) de
@@ -71,6 +76,19 @@ private:
     // Non-standard (pas dans l'UCI d'échecs) : rappelle les commandes
     // disponibles, pour un usage manuel/interactif.
     void cmdHelp();
+
+    // Bascule entre l'affichage "classic" (défilement normal, comportement
+    // historique) et "live" (le plateau reste toujours affiché en haut, et
+    // chaque nouvelle ligne de sortie remplace la précédente au lieu de
+    // s'accumuler - voir LiveDisplayStreambuf dans uci.cpp). Redirige
+    // std::cout/std::cerr tant que le mode live est actif.
+    bool liveDisplay = false;
+    LiveDisplayStreambuf* liveStreambuf = nullptr;
+    std::streambuf* originalCoutBuf = nullptr;
+    std::streambuf* originalCerrBuf = nullptr;
+
+    void cmdDisplay(std::istringstream& is);
+    void disableLiveDisplay();
 };
 
 #endif // UCI_H
