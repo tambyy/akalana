@@ -664,7 +664,7 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
     PieceMoveSession* last = lastMovePerDepth[currentIterativeDeepeningLevel];
     PieceMoveSession* ms = last - 1;
 
-    // si tous les meilleurs mouvement mène vers une originPosition perdant
+    // si tous les meilleurs mouvements mènent vers une originPosition perdant
     // pour le joueur courant,
     // alors on renvoie juste le premier mouvement de la liste
     if (ms->score != MIN_SCORE) {
@@ -672,14 +672,18 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
         ms = last - 1 - getRandomInt(0, last - lastResult - 1);
     }
 
+    if (searchStoped && iterationListener) {
+        const auto now = std::chrono::steady_clock::now();
+        const unsigned int elapsedMs = (unsigned int) std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
+
+        iterationListener(currentIterativeDeepeningLevel, nodesCount, *ms, elapsedMs);
+    }
+
     stopSearching();
 
     /*if (!forPonder) {
         startPondering(f);
     }*/
-
-    auto endTime = std::chrono::steady_clock::now();
-    evaluationTime = (std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime)).count();
 
     return ms;
 }

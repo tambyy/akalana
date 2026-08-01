@@ -256,8 +256,16 @@ public:
      *        distinguer visuellement dans un terminal qui les interprète.
      *        false par défaut : toString() reste "brut" pour un consommateur
      *        qui n'affiche pas dans un terminal ANSI.
+     *
+     * @param movablePositions
+     *        cases à faire clignoter (ANSI), typiquement les pièces
+     *        déplaçables et/ou les destinations de la pièce sélectionnée.
+     *
+     * @param cursor
+     *        case à mettre en surbrillance (fond blanc, ANSI) - utilisé par
+     *        le mode "curseur" de l'affichage live (voir uci.cpp).
      */
-    std::string toString(bool colorize = false) const;
+    std::string toString(bool colorize = false, Bitboard movablePositions = 0ull, Bitboard cursor = 0ull) const;
 
     bool operator!=(const Fanorona& f) {
         return

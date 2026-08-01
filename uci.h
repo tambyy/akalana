@@ -5,6 +5,7 @@
 #include <streambuf>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "fanorona.h"
 #include "search.h"
@@ -50,6 +51,7 @@ private:
 
     void cmdUfi();
     void cmdIsReady();
+    void cmdNewGame();
     void cmdPosition(std::istringstream& is);
     void cmdGo(std::istringstream& is);
     void cmdSetOption(std::istringstream& is);
@@ -88,7 +90,39 @@ private:
     std::streambuf* originalCerrBuf = nullptr;
 
     void cmdDisplay(std::istringstream& is);
+    void enableLiveDisplay();
     void disableLiveDisplay();
+
+    // Mode "curseur" du plateau, en affichage live uniquement : Tab pour
+    // entrer/sortir, les flèches déplacent cursorPosition, Entrée choisit
+    // "move from"/"move to" selon qu'une pièce est déjà sélectionnée, p/a
+    // valent "move percute"/"move aspire", x vaut "move stop" (voir
+    // UCI::readLiveLine dans uci.cpp). N'est utilisé que si l'entrée standard
+    // est un vrai terminal interactif (voir loop()) - jamais en entrée
+    // redirigée/pipée (scripts, tests), où readLiveLine n'est pas appelée.
+    bool cursorMode = false;
+    Bitboard cursorPosition = p(0, 0);
+
+    // Historique des commandes tapées normalement (hors mode curseur) en
+    // affichage live, dans l'ordre - voir readLiveLine, qui y ajoute chaque
+    // ligne non vide une fois validée (Entrée) et permet de le parcourir aux
+    // flèches haut/bas comme le ferait un terminal en mode canonique.
+    std::vector<std::string> commandHistory;
+
+    // Lit une "ligne" en mode live : soit une ligne de commande classique
+    // assemblée touche par touche (écho manuel, Tab bascule en mode curseur
+    // au lieu d'être ajoutée à la ligne ; haut/bas parcourent commandHistory,
+    // gauche/droite déplacent le curseur texte dans la ligne en cours pour
+    // l'éditer - comportement par défaut d'un terminal, à réimplémenter ici
+    // puisque la lecture se fait touche par touche, voir readLiveLine dans
+    // uci.cpp), soit, en mode curseur, une commande "move ..." déjà
+    // entièrement formée à partir d'une seule touche - renvoyée telle quelle
+    // pour repasser par le même chemin de traitement (cmdMove) que n'importe
+    // quelle commande tapée normalement. Renvoie false en cas de fin d'entrée.
+    bool readLiveLine(std::string& line);
+    void moveCursor(Vector direction);
+    void enterCursorMode();
+    void exitCursorMode();
 };
 
 #endif // UCI_H

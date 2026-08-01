@@ -9,6 +9,21 @@
 #include <mutex>
 #include <stdexcept>
 
+// _getch/_isatty/_fileno (CRT Microsoft, fournis par MinGW-w64 sous Windows) :
+// seul usage non portable de ce fichier, propre au mode "curseur" de
+// l'affichage live (voir UCI::readLiveLine) - le reste du protocole reste
+// indépendant de la plateforme.
+#include <conio.h>
+#include <io.h>
+
+namespace {
+// Déclarée ici (définie plus bas, dans le même espace de noms anonyme -
+// donc le même espace pour tout le fichier) : LiveDisplayStreambuf::redraw
+// ci-dessous en a besoin avant sa définition complète.
+Bitboard movablePiecesBitboard(const Fanorona& fanorona);
+Bitboard movablePositionsBitboard(const Fanorona& fanorona);
+} // namespace
+
 // Backend de std::cout/std::cerr pour le mode d'affichage "live" (voir
 // UCI::cmdDisplay) : au lieu de laisser le terminal accumuler un défilement
 // sans fin, chaque ligne complète (caractère '\n') efface l'écran et
@@ -46,6 +61,18 @@ public:
         redraw(lastLine);
     }
 
+    // Met à jour la case en surbrillance (mode "curseur", voir
+    // UCI::readLiveLine) et redessine aussitôt - newCursor reste actif (via
+    // le membre cursor ci-dessous) pour tous les redessins suivants
+    // (clearLastOutput/overflow compris), jusqu'au prochain appel. 0 efface
+    // la surbrillance (sortie du mode curseur).
+    void refreshWithCursor(Bitboard newCursor)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        cursor = newCursor;
+        redraw(lastLine);
+    }
+
 protected:
     int overflow(int ch) override
     {
@@ -75,7 +102,7 @@ private:
         lastLine = line;
 
         std::string screen = "\x1B[2J\x1B[H";
-        screen += fanorona.toString(true);
+        screen += fanorona.toString(true, fanorona.getSelectedPieceCurrentPosition() ? movablePositionsBitboard(fanorona) : movablePiecesBitboard(fanorona), cursor);
         screen += '\n';
         screen += lastLine;
         screen += '\n';
@@ -87,6 +114,7 @@ private:
     const Fanorona& fanorona;
     std::string lineBuffer;
     std::string lastLine;
+    Bitboard cursor = 0ull;
     std::mutex mutex;
 };
 
@@ -141,6 +169,25 @@ Bitboard movablePiecesBitboard(const Fanorona& fanorona)
     return pieces;
 }
 
+Bitboard movablePositionsBitboard(const Fanorona& fanorona)
+{
+    const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
+    if (!selected) {
+        return 0ull;
+    }
+
+    Bitboard destinations = 0ull;
+
+    MovePicker movePicker(fanorona);
+    for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
+        if (pieceMove.piecePosition == selected) {
+            destinations |= movePosition(selected, pieceMove.vector);
+        }
+    }
+
+    return destinations;
+}
+
 // Si la partie est terminée, annonce le gagnant ("gameover black"/"gameover
 // white") et retourne true. Fanorona::winner() est un booléen brut côté
 // moteur, mais Search::search l'utilise comme "vrai si les noirs sont
@@ -172,6 +219,8 @@ UCI::UCI()
     generateAllOccupations();
     initAttack();
     search.setTt(&tt);
+    search.setMaxEvaluationTime(5000);
+    search.setLevel(16);
 
     // Rapporte la progression de la recherche au fil de l'iterative
     // deepening (appelé depuis le thread de "go", voir cmdGo) : une ligne
@@ -184,6 +233,9 @@ UCI::UCI()
     });
 
     std::cout << "Ready, have fun :) !" << std::endl;
+
+    enableLiveDisplay();
+    enterCursorMode();
 }
 
 UCI::~UCI()
@@ -212,6 +264,14 @@ void UCI::cmdIsReady()
     // La Tt et le Search sont déjà construits/reliés (voir UCI::UCI()),
     // il n'y a donc rien de plus à initialiser avant de répondre.
     std::cout << "readyok" << std::endl;
+}
+
+void UCI::cmdNewGame()
+{
+    stopAndJoin();
+    fanorona = Fanorona();
+    tt.clear();
+    liveStreambuf->refresh();
 }
 
 void UCI::cmdPosition(std::istringstream& is)
@@ -277,7 +337,7 @@ void UCI::cmdGo(std::istringstream& is)
     // sans limite de temps à chaque fois, sauf si celle-ci est redonnée.
     // "depth" (Search::level) se comporte comme un réglage qui persiste
     // d'un "go" à l'autre tant qu'il n'est pas redéfini.
-    search.setMaxEvaluationTime(0);
+    // search.setMaxEvaluationTime(0);
 
     // "run" : une fois la recherche terminée (naturellement ou via "stop"),
     // jouer directement le bestmove trouvé sur fanorona au lieu de se
@@ -307,7 +367,10 @@ void UCI::cmdGo(std::istringstream& is)
 
     searchThread = std::thread([this, run]() {
         PieceMoveSession* best = search.evaluate(fanorona);
-        std::cout << "search stop" << std::endl;
+
+        if (!liveDisplay) {
+            std::cout << "search stop" << std::endl;
+        }
         
         if (run) {
             applySession(fanorona, *best);
@@ -334,8 +397,8 @@ void UCI::cmdSetOption(std::istringstream& is)
 
     std::string token, name, value;
 
-    // setoption name <name> value <value>
-    is >> token >> name >> token >> value;
+    // setopt <name> <value>
+    is >> name >> value;
 
     std::transform(value.begin(), value.end(), value.begin(),
                     [](unsigned char c) { return std::tolower(c); });
@@ -346,6 +409,25 @@ void UCI::cmdSetOption(std::istringstream& is)
         // Choisit qui joue en premier (et donc, à qui c'est le tour tout de
         // suite : setFirstPlayerBlack met aussi currentPlayerBlack à jour).
         fanorona.setFirstPlayerBlack(value == "black");
+    } else if (name == "stime") {
+        // Équivalent de "go time <ms>", mais sans lancer de recherche : utile
+        // pour préréger la limite de temps avant un futur "go" (ex: depuis le
+        // mode curseur, où "i"/"r" envoient juste "go"/"go run" sans
+        // argument). Ne touche pas à cmdGo, qui garde son propre "time".
+        try {
+            search.setMaxEvaluationTime(std::stoi(value));
+        } catch (const std::exception&) {
+            std::cerr << ANSI_RED << "Malformed stime value: " << value << ANSI_RESET << std::endl;
+        }
+    } else if (name == "sdepth") {
+        // Équivalent de "go depth <n>", même raisonnement que "stime" -
+        // même bornage (1..16) que celui de cmdGo, pour rester cohérent.
+        try {
+            const int depth = std::stoi(value);
+            search.setLevel(std::min(std::max(depth, 1), 16));
+        } catch (const std::exception&) {
+            std::cerr << ANSI_RED << "Malformed sdepth value: " << value << ANSI_RESET << std::endl;
+        }
     }
 }
 
@@ -561,15 +643,7 @@ void UCI::cmdSelected(std::istringstream& is)
     } else {
         do {
             if (subToken == "to") {
-                const Bitboard selected = fanorona.getSelectedPieceCurrentPosition();
-                Bitboard destinations = 0ull;
-
-                MovePicker movePicker(fanorona);
-                for (PieceMove pieceMove; movePicker.nextMove(pieceMove);) {
-                    if (pieceMove.piecePosition == selected) {
-                        destinations |= movePosition(selected, pieceMove.vector);
-                    }
-                }
+                Bitboard destinations = movablePositionsBitboard(fanorona);
 
                 std::cout << "selected to " << squaresToString(destinations) << std::endl;
             } else if (subToken == "from") {
@@ -607,19 +681,26 @@ void UCI::cmdDisplay(std::istringstream& is)
     is >> mode;
 
     if (mode == "live") {
-        if (!liveDisplay) {
-            liveDisplay = true;
-            liveStreambuf = new LiveDisplayStreambuf(fanorona);
-            originalCoutBuf = std::cout.rdbuf(liveStreambuf);
-            originalCerrBuf = std::cerr.rdbuf(liveStreambuf);
-
-            liveStreambuf->clearLastOutput();
-        }
+        enableLiveDisplay();
     } else if (mode == "classic") {
         disableLiveDisplay();
     } else {
         std::cerr << ANSI_RED << "Unknown display mode: " << mode << " (expected live|classic)" << ANSI_RESET << std::endl;
     }
+}
+
+void UCI::enableLiveDisplay()
+{
+    if (liveDisplay) {
+        return;
+    }
+
+    liveDisplay = true;
+    liveStreambuf = new LiveDisplayStreambuf(fanorona);
+    originalCoutBuf = std::cout.rdbuf(liveStreambuf);
+    originalCerrBuf = std::cerr.rdbuf(liveStreambuf);
+
+    liveStreambuf->clearLastOutput();
 }
 
 void UCI::disableLiveDisplay()
@@ -634,6 +715,250 @@ void UCI::disableLiveDisplay()
     delete liveStreambuf;
     liveStreambuf = nullptr;
     liveDisplay = false;
+
+    // Pas de mode curseur sans plateau live à surligner ; évite aussi un état
+    // périmé (cursorMode resterait vrai) si live est réactivé plus tard.
+    cursorMode = false;
+}
+
+// Voir la déclaration dans uci.h pour la vue d'ensemble du mode curseur.
+// _getch() lit une touche à la fois sans jamais l'échoter (contrairement au
+// mode canonique du terminal, sur lequel std::getline s'appuie d'habitude) :
+// c'est le prix à payer pour détecter Tab de façon fiable dès qu'elle est
+// pressée (avant Entrée), plutôt que de compter sur le terminal pour la
+// transmettre telle quelle (rien ne le garantit : certains terminaux Windows
+// l'interceptent pour la complétion de noms de fichiers en mode canonique).
+bool UCI::readLiveLine(std::string& line)
+{
+    line.clear();
+
+    // Édition de ligne (hors mode curseur uniquement, voir plus bas) :
+    // position du curseur texte dans line (0..line.size()), et navigation
+    // dans commandHistory - historyIndex vaut commandHistory.size() tant
+    // qu'on n'y navigue pas (la ligne en cours d'édition fait foi) ;
+    // savedLine mémorise cette ligne en cours dès la première remontée
+    // (flèche haut), pour la restituer en redescendant (flèche bas) jusqu'au
+    // bout de l'historique - comportement standard d'un terminal.
+    std::string::size_type cursorInLine = 0;
+    std::string::size_type historyIndex = commandHistory.size();
+    std::string savedLine;
+
+    // Remplace tout le contenu affiché de la ligne en cours par newContent
+    // (utilisé par haut/bas ci-dessous) : revient au début de la ligne,
+    // efface jusqu'à la fin, affiche newContent, place le curseur texte à sa
+    // fin - comme le ferait un terminal en mode canonique.
+    auto replaceLine = [&](const std::string& newContent) {
+        for (std::string::size_type i = 0; i < cursorInLine; ++i) {
+            std::fputc('\b', stdout);
+        }
+
+        std::fputs("\x1B[K", stdout);
+        std::fputs(newContent.c_str(), stdout);
+        std::fflush(stdout);
+
+        line = newContent;
+        cursorInLine = line.size();
+    };
+
+    while (true) {
+        const int ch = _getch();
+
+        if (cursorMode) {
+            if (ch == EOF) {
+                return false;
+            }
+
+            if (ch == 0 || ch == 0xE0) {
+                // Touche spéciale (flèches, F1..) : préfixée par un octet
+                // "touche étendue" avant le vrai code, sur Windows.
+                switch (_getch()) {
+                case 72: moveCursor(TOP);    break; // Up
+                case 80: moveCursor(BOTTOM); break; // Down
+                case 75: moveCursor(LEFT);   break; // Left
+                case 77: moveCursor(RIGHT);  break; // Right
+                default: break;
+                }
+
+                continue;
+            }
+
+            if (ch == '\t') {
+                exitCursorMode();
+                continue;
+            }
+
+            if (ch == '\r' || ch == '\n') {
+                // Pas de pièce déjà sélectionnée => le curseur choisit la
+                // pièce à jouer ("move from"), sinon sa destination ("move
+                // to", percute/aspire auto-détecté comme d'habitude par
+                // cmdMove). Erreurs (case vide/illégale, etc.) rapportées
+                // normalement par cmdMove, sans traitement spécial ici.
+                line = fanorona.getSelectedPieceCurrentPosition()
+                        ? "move to " + squareToString(cursorPosition)
+                        : "move from " + squareToString(cursorPosition);
+                return true;
+            }
+
+            if (ch == 'p' || ch == 'P') {
+                line = "move percute " + squareToString(cursorPosition);
+                return true;
+            }
+
+            if (ch == 'a' || ch == 'A') {
+                line = "move aspire " + squareToString(cursorPosition);
+                return true;
+            }
+
+            if (ch == 'x' || ch == 'X') {
+                line = "move stop";
+                return true;
+            }
+
+            if (ch == 'i' || ch == 'I') {
+                line = "go";
+                return true;
+            }
+
+            if (ch == 'r' || ch == 'R') {
+                line = "go run";
+                return true;
+            }
+
+            if (ch == 'n' || ch == 'N') {
+                line = "ucinewgame";
+                return true;
+            }
+
+            continue;
+        }
+
+        // Hors mode curseur : accumulation "ligne" classique, avec écho
+        // manuel (_getch() n'échote rien), édition (backspace, insertion/
+        // suppression à la position du curseur texte) et historique -
+        // comportement par défaut d'un terminal en mode canonique, à
+        // réimplémenter nous-mêmes puisqu'on lit touche par touche (voir
+        // le commentaire de fonction ci-dessus). Un Tab bascule en mode
+        // curseur au lieu de rejoindre la ligne.
+        if (ch == EOF) {
+            return false;
+        }
+
+        if (ch == '\t') {
+            enterCursorMode();
+            continue;
+        }
+
+        if (ch == '\r' || ch == '\n') {
+            std::fputc('\n', stdout);
+            std::fflush(stdout);
+
+            if (!line.empty()) {
+                commandHistory.push_back(line);
+            }
+
+            return true;
+        }
+
+        if (ch == '\b' || ch == 127) {
+            if (cursorInLine > 0) {
+                --cursorInLine;
+                line.erase(cursorInLine, 1);
+
+                std::fputc('\b', stdout);
+                std::fputs("\x1B[K", stdout);
+                std::fputs(line.c_str() + cursorInLine, stdout);
+                for (std::string::size_type i = cursorInLine; i < line.size(); ++i) {
+                    std::fputc('\b', stdout);
+                }
+                std::fflush(stdout);
+            }
+
+            continue;
+        }
+
+        if (ch == 0 || ch == 0xE0) {
+            switch (_getch()) {
+            case 72: // Up : commande précédente de l'historique
+                if (!commandHistory.empty() && historyIndex > 0) {
+                    if (historyIndex == commandHistory.size()) {
+                        savedLine = line;
+                    }
+
+                    replaceLine(commandHistory[--historyIndex]);
+                }
+                break;
+            case 80: // Down : commande suivante, ou ligne en cours restituée
+                     // une fois revenu au bout de l'historique
+                if (historyIndex < commandHistory.size()) {
+                    ++historyIndex;
+                    replaceLine(historyIndex == commandHistory.size() ? savedLine : commandHistory[historyIndex]);
+                }
+                break;
+            case 75: // Left : déplace le curseur texte d'une case vers la gauche
+                if (cursorInLine > 0) {
+                    --cursorInLine;
+                    std::fputs("\x1B[D", stdout);
+                    std::fflush(stdout);
+                }
+                break;
+            case 77: // Right : déplace le curseur texte d'une case vers la droite
+                if (cursorInLine < line.size()) {
+                    ++cursorInLine;
+                    std::fputs("\x1B[C", stdout);
+                    std::fflush(stdout);
+                }
+                break;
+            default:
+                // Autres touches spéciales (F1..) ignorées.
+                break;
+            }
+
+            continue;
+        }
+
+        // Caractère imprimable : inséré à la position du curseur texte (pas
+        // forcément en fin de ligne) - on réaffiche seulement ce qui suit ce
+        // point, puis on replace le curseur juste après le caractère tapé.
+        line.insert(line.begin() + cursorInLine, static_cast<char>(ch));
+
+        {
+            const std::string tail = line.substr(cursorInLine);
+            std::fputs(tail.c_str(), stdout);
+            for (std::string::size_type i = 1; i < tail.size(); ++i) {
+                std::fputc('\b', stdout);
+            }
+            std::fflush(stdout);
+        }
+
+        ++cursorInLine;
+    }
+}
+
+void UCI::moveCursor(Vector direction)
+{
+    const Bitboard next = movePosition(cursorPosition, direction);
+
+    // movePosition peut sortir du plateau (décalage vers/depuis les bits
+    // morts de padding en bord de rangée, ou hors des 64 bits) : FRAME est le
+    // masque des 45 cases réelles, donc un déplacement invalide retombe
+    // toujours en dehors - le curseur reste alors sur place, pas de
+    // "wraparound" d'un bord à l'autre.
+    if (next & FRAME) {
+        cursorPosition = next;
+        liveStreambuf->refreshWithCursor(cursorPosition);
+    }
+}
+
+void UCI::enterCursorMode()
+{
+    cursorMode = true;
+    liveStreambuf->refreshWithCursor(cursorPosition);
+}
+
+void UCI::exitCursorMode()
+{
+    cursorMode = false;
+    liveStreambuf->refreshWithCursor(0ull);
 }
 
 void UCI::cmdHelp()
@@ -658,8 +983,10 @@ void UCI::cmdHelp()
         "                                          \"run\": once done, also play that bestmove on the board\n"
         "                                          (via the same API as \"move\"), instead of only reporting it\n"
         "  stop                                    stop the running search and wait for bestmove\n"
-        "  setoption name mode value riatra|vela   force Riatra/Vela mode\n"
-        "  setoption name first value black|white  choose who plays first (and whose turn now)\n"
+        "  setopt mode riatra|vela   force Riatra/Vela mode\n"
+        "  setopt first black|white  choose who plays first (and whose turn now)\n"
+        "  setopt stime <ms>         preset the time limit used by a later \"go\" (no argument)\n"
+        "  setopt sdepth <n>         preset the depth used by a later \"go\" (no argument)\n"
         "\n"
         "  move from <square>                     select a piece (must have a legal move)\n"
         "  move to <square> [p|a]                 move it; p/a optional, auto-detected unless ambiguous\n"
@@ -683,6 +1010,13 @@ void UCI::cmdHelp()
         "  d                                       print the board (blue B / yellow W, ANSI terminal)\n"
         "  display live                           pin the board at top, replace the last output line\n"
         "                                          on every new one instead of scrolling (ANSI terminal)\n"
+        "                                          from a real interactive terminal, Tab enters/exits\n"
+        "                                          \"cursor mode\": arrow keys move a highlighted square,\n"
+        "                                          Enter selects a piece there (\"move from\") or moves the\n"
+        "                                          selected piece there (\"move to\"), p/a force percute/\n"
+        "                                          aspire, x ends the chain (\"move stop\"), i/r run \"go\"/\n"
+        "                                          \"go run\" (see setopt stime/sdepth to preset them) -\n"
+        "                                          not available over a redirected/piped stdin (scripts, tests)\n"
         "  display classic                        back to normal scrolling output (default)\n"
         "\n"
         "  help, ?                                this message\n"
@@ -697,7 +1031,23 @@ void UCI::loop()
 {
     std::string line, token;
 
-    while (std::getline(std::cin, line)) {
+    // Le mode curseur (readLiveLine, touche par touche via _getch()) n'a de
+    // sens - et ne fonctionne, _getch() lisant la console directement - que
+    // depuis un vrai terminal interactif : sur une entrée standard
+    // redirigée/pipée (scripts, tests), on garde std::getline comme
+    // d'habitude, même si le mode d'affichage est "live" (le plateau épinglé
+    // continue de se redessiner normalement, seule la lecture change).
+    const bool interactiveStdin = _isatty(_fileno(stdin)) != 0;
+
+    while (true) {
+        const bool ok = (liveDisplay && interactiveStdin)
+                ? readLiveLine(line)
+                : static_cast<bool>(std::getline(std::cin, line));
+
+        if (!ok) {
+            break;
+        }
+
         if (liveDisplay) {
             liveStreambuf->clearLastOutput();
         }
@@ -713,16 +1063,14 @@ void UCI::loop()
         } else if (token == "isready") {
             cmdIsReady();
         } else if (token == "ucinewgame") {
-            stopAndJoin();
-            fanorona = Fanorona();
-            tt.clear();
+            cmdNewGame();
         } else if (token == "position") {
             cmdPosition(is);
         } else if (token == "go") {
             cmdGo(is);
         } else if (token == "stop") {
             stopAndJoin();
-        } else if (token == "setoption") {
+        } else if (token == "setopt") {
             cmdSetOption(is);
         } else if (token == "move") {
             cmdMove(is);
@@ -737,7 +1085,9 @@ void UCI::loop()
             // une recherche en cours ne touche jamais ce fanorona après sa
             // copie initiale dans Search::evaluate, voir "Threading model").
             // colorize=true : "d" est destinée à un terminal humain.
-            std::cout << fanorona.toString(true) << std::endl;
+            // movablePiecesBitboard(fanorona) fait clignoter les pièces
+            // déplaçables (voir Fanorona::toString), même liste que "movable".
+            std::cout << fanorona.toString(true, fanorona.getSelectedPieceCurrentPosition() ? movablePositionsBitboard(fanorona) : movablePiecesBitboard(fanorona)) << std::endl;
         } else if (token == "help" || token == "?") {
             cmdHelp();
         } else if (!token.empty()) {

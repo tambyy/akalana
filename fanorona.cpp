@@ -143,7 +143,7 @@ bool Fanorona::threatenedPieces()
     return false;
 }
 */
-std::string Fanorona::toString(bool colorize) const {
+std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboard cursor) const {
     // Grille avec en-têtes colonnes "1".."9" et lignes "A".."E" (même
     // notation que notation.h), une lettre/symbole par point, espacés d'une
     // espace : B/W pour une pièce noire/blanche, * pour un point LAKA vide
@@ -152,10 +152,16 @@ std::string Fanorona::toString(bool colorize) const {
     // Codes ANSI SGR (colorize=true uniquement) : 34=bleu pour les noires,
     // 33=jaune pour les blanches, 0=reset - un terminal qui ne les interprète
     // pas les affichera tels quels, d'où le paramètre désactivé par défaut.
-    constexpr const char* ANSI_GREEN = "\x1B[32m";
-    constexpr const char* ANSI_BLUE = "\x1B[34m";
-    constexpr const char* ANSI_YELLOW = "\x1B[33m";
-    constexpr const char* ANSI_RESET = "\x1B[0m";
+    constexpr const char* ANSI_RED = "\033[31m";
+    constexpr const char* ANSI_BLUE = "\033[34m";
+    constexpr const char* ANSI_YELLOW = "\033[33m";
+    constexpr const char* ANSI_BOLD = "\033[1m";
+    constexpr const char* ANSI_BLINK = "\033[5m";
+    // Fond blanc pour la case du curseur (mode "curseur" de l'affichage
+    // live, voir uci.cpp) : émis avant les codes de couleur/police de la
+    // case pour qu'il reste actif dessous jusqu'au reset commun ci-dessous.
+    constexpr const char* ANSI_BG_WHITE = "\033[47m";
+    constexpr const char* ANSI_RESET = "\033[0m";
 
     std::string result = "  ";
 
@@ -172,20 +178,38 @@ std::string Fanorona::toString(bool colorize) const {
         for (int y = 0; y < 9; ++y) {
             const Bitboard position = p(x, y);
 
+            if (colorize && (position & cursor)) {
+                result += ANSI_BG_WHITE;
+            }
+
             if (blackBitboard & position) {
-                if (colorize) result += ANSI_BLUE;
+                if (colorize) {
+                    if (position & selectedPieceCurrentPosition) result += ANSI_BOLD;
+                    else if (position & movablePositions) result += ANSI_BLINK;
+                    result += ANSI_BLUE;
+                }
                 result += 'B';
                 if (colorize) result += ANSI_RESET;
             } else if (whiteBitboard & position) {
-                if (colorize) result += ANSI_YELLOW;
+                if (colorize) {
+                    if (position & selectedPieceCurrentPosition) result += ANSI_BOLD;
+                    else if (position & movablePositions) result += ANSI_BLINK;
+                    result += ANSI_YELLOW;
+                }
                 result += 'W';
                 if (colorize) result += ANSI_RESET;
             } else if (position & LAKA) {
-                if (colorize && (position & traveledPositions)) result += ANSI_GREEN;
+                if (colorize) {
+                    if (position & traveledPositions) result += ANSI_RED;
+                    if (position & movablePositions) result += ANSI_BLINK;
+                }
                 result += '*';
                 if (colorize) result += ANSI_RESET;
             } else {
-                if (colorize && (position & traveledPositions)) result += ANSI_GREEN;
+                if (colorize) {
+                    if (position & traveledPositions) result += ANSI_RED;
+                    if (position & movablePositions) result += ANSI_BLINK;
+                }
                 result += '+';
                 if (colorize) result += ANSI_RESET;
             }
