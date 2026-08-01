@@ -1,6 +1,7 @@
 #ifndef UCI_H
 #define UCI_H
 
+#include <atomic>
 #include <sstream>
 #include <streambuf>
 #include <string>
@@ -47,7 +48,13 @@ private:
     // Doit être appelée avant toute commande qui touche fanorona/search
     // (position, ucinewgame, go, quit) pour éviter deux recherches
     // concurrentes sur le même Search.
-    void stopAndJoin();
+    //
+    // endVsMatch (true par défaut) : met aussi fin à un "vs" en cours
+    // (vsRunning = false). cmdMove passe false ici : un "vs" avec un niveau 0
+    // (humain, voir cmdVs) doit survivre aux propres coups de l'humain - seul
+    // "stop" (et tout ce qui change la position/les réglages sous le "vs",
+    // qui garde le comportement par défaut) doit vraiment y mettre fin.
+    void stopAndJoin(bool endVsMatch = true);
 
     void cmdUfi();
     void cmdIsReady();
@@ -55,6 +62,31 @@ private:
     void cmdPosition(std::istringstream& is);
     void cmdGo(std::istringstream& is);
     void cmdSetOption(std::istringstream& is);
+
+    // "vs <levelA> <levelB>" : fait s'affronter deux "IA" sur la position
+    // courante, en alternant deux profondeurs de recherche selon le trait -
+    // levelA pour les noirs, levelB pour les blancs - jusqu'à fin de partie
+    // ou "stop". Un niveau à 0 désigne un humain à la place d'une IA de ce
+    // côté (voir advanceVs) : c'est alors à lui de jouer via "move"/le mode
+    // curseur, comme en dehors de tout "vs". vsRunning distingue "arrêter la
+    // recherche du coup en cours" (search.stopSearching(), déjà le cas pour
+    // un "go" isolé) de "ne pas enchaîner de coup supplémentaire après
+    // celui-ci" - stopAndJoin(true) (le défaut) met les deux à l'arrêt.
+    std::atomic<bool> vsRunning{false};
+    int vsLevelBlack = 0;
+    int vsLevelWhite = 0;
+    void cmdVs(std::istringstream& is);
+
+    // Fait avancer un "vs" en cours d'un coup si (et seulement si) c'est le
+    // trait d'une IA (niveau non nul) : lance sa recherche sur searchThread
+    // (comme "go depth <n> run"), qui rappelle advanceVs() une fois son coup
+    // joué - la chaîne IA-vs-IA s'enchaîne ainsi toute seule. Si c'est le
+    // trait de l'humain (niveau 0), ou si aucun "vs" n'est en cours, ou si la
+    // partie est terminée, ne fait rien : appelée systématiquement après tout
+    // coup qui termine un tour (fin de "vs"'s propre boucle IA, et par
+    // cmdMove après un coup humain), donc doit pouvoir être un no-op la
+    // plupart du temps sans se soucier du contexte d'appel.
+    void advanceVs();
 
     // Pendant local, "un coup à la fois", de position/moves : reflète
     // directement l'API interactive de Fanorona (setSelectedPiecePosition /
@@ -101,7 +133,7 @@ private:
     // est un vrai terminal interactif (voir loop()) - jamais en entrée
     // redirigée/pipée (scripts, tests), où readLiveLine n'est pas appelée.
     bool cursorMode = false;
-    Bitboard cursorPosition = p(0, 0);
+    Bitboard cursorPosition = LAKABE;
 
     // Historique des commandes tapées normalement (hors mode curseur) en
     // affichage live, dans l'ordre - voir readLiveLine, qui y ajoute chaque

@@ -152,15 +152,16 @@ std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboar
     // Codes ANSI SGR (colorize=true uniquement) : 34=bleu pour les noires,
     // 33=jaune pour les blanches, 0=reset - un terminal qui ne les interprète
     // pas les affichera tels quels, d'où le paramètre désactivé par défaut.
-    constexpr const char* ANSI_RED = "\033[31m";
-    constexpr const char* ANSI_BLUE = "\033[34m";
+    constexpr const char* ANSI_GREEN = "\033[32m";
+    constexpr const char* ANSI_CYAN = "\033[36m";
     constexpr const char* ANSI_YELLOW = "\033[33m";
     constexpr const char* ANSI_BOLD = "\033[1m";
+    constexpr const char* ANSI_DIM = "\033[2m";
     constexpr const char* ANSI_BLINK = "\033[5m";
     // Fond blanc pour la case du curseur (mode "curseur" de l'affichage
     // live, voir uci.cpp) : émis avant les codes de couleur/police de la
     // case pour qu'il reste actif dessous jusqu'au reset commun ci-dessous.
-    constexpr const char* ANSI_BG_WHITE = "\033[47m";
+    constexpr const char* ANSI_BG_GREY = "\033[100m";
     constexpr const char* ANSI_RESET = "\033[0m";
 
     std::string result = "  ";
@@ -179,14 +180,14 @@ std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboar
             const Bitboard position = p(x, y);
 
             if (colorize && (position & cursor)) {
-                result += ANSI_BG_WHITE;
+                result += ANSI_BG_GREY;
             }
 
             if (blackBitboard & position) {
                 if (colorize) {
                     if (position & selectedPieceCurrentPosition) result += ANSI_BOLD;
                     else if (position & movablePositions) result += ANSI_BLINK;
-                    result += ANSI_BLUE;
+                    result += ANSI_CYAN;
                 }
                 result += 'B';
                 if (colorize) result += ANSI_RESET;
@@ -200,15 +201,21 @@ std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboar
                 if (colorize) result += ANSI_RESET;
             } else if (position & LAKA) {
                 if (colorize) {
-                    if (position & traveledPositions) result += ANSI_RED;
-                    if (position & movablePositions) result += ANSI_BLINK;
+                    if (position & traveledPositions) result += ANSI_DIM;
+                    else if (position & movablePositions) {
+                        result += ANSI_GREEN;
+                        result += ANSI_BLINK;
+                    }
                 }
                 result += '*';
                 if (colorize) result += ANSI_RESET;
             } else {
                 if (colorize) {
-                    if (position & traveledPositions) result += ANSI_RED;
-                    if (position & movablePositions) result += ANSI_BLINK;
+                    if (position & traveledPositions) result += ANSI_DIM;
+                    else if (position & movablePositions) {
+                        result += ANSI_GREEN;
+                        result += ANSI_BLINK;
+                    }
                 }
                 result += '+';
                 if (colorize) result += ANSI_RESET;

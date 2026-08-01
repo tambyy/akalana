@@ -219,7 +219,7 @@ UCI::UCI()
     generateAllOccupations();
     initAttack();
     search.setTt(&tt);
-    search.setMaxEvaluationTime(5000);
+    search.setMaxEvaluationTime(16000);
     search.setLevel(16);
 
     // Rapporte la progression de la recherche au fil de l'iterative
@@ -244,8 +244,24 @@ UCI::~UCI()
     disableLiveDisplay();
 }
 
-void UCI::stopAndJoin()
+void UCI::stopAndJoin(bool endVsMatch)
 {
+    // vsRunning d'abord (si demandé) : ça empêche le thread de relancer une
+    // recherche pour le coup suivant une fois celle en cours interrompue par
+    // stopSearching() ci-dessous. cmdMove passe false : un "vs" avec un
+    // niveau 0 (humain) doit survivre aux coups de l'humain lui-même.
+    //
+    // exchange (pas juste "= false") pour savoir si un "vs" tournait
+    // effectivement encore : "vs stop" doit être imprimé une fois pour toute
+    // interruption externe du match (ici), qu'il ait été en train de
+    // chercher ou simplement en pause en attendant un coup humain - le seul
+    // autre cas où vsRunning passe à false (fin de partie naturelle, dans
+    // advanceVs) est déjà signalé par "gameover black/white", donc ne
+    // duplique pas ce message ici.
+    if (endVsMatch && vsRunning.exchange(false) && !liveDisplay) {
+        std::cout << "vs stop" << std::endl;
+    }
+
     if (searchThread.joinable()) {
         search.stopSearching();
         searchThread.join();
@@ -257,13 +273,6 @@ void UCI::cmdUfi()
     std::cout << "id name Fanorona Akalana" << std::endl;
     std::cout << "id author RAKOTONDRABE Tamby Roméo" << std::endl;
     std::cout << "ufiok" << std::endl;
-}
-
-void UCI::cmdIsReady()
-{
-    // La Tt et le Search sont déjà construits/reliés (voir UCI::UCI()),
-    // il n'y a donc rien de plus à initialiser avant de répondre.
-    std::cout << "readyok" << std::endl;
 }
 
 void UCI::cmdNewGame()
@@ -388,6 +397,95 @@ void UCI::cmdGo(std::istringstream& is)
     });
 }
 
+// Fait s'affronter deux "IA" sur la position courante en alternant les
+// profondeurs levelA (noirs) / levelB (blancs) à chaque tour - l'équivalent
+// d'enchaîner "go depth <levelA|B> run" soi-même à chaque coup, jusqu'à fin
+// de partie ou "stop" (voir vsRunning dans uci.h). Un niveau à 0 signifie
+// humain plutôt qu'IA de ce côté (voir advanceVs) - c'est alors à l'humain de
+// jouer via "move"/le mode curseur comme d'habitude, ce qui déclenchera à son
+// tour la réponse automatique de l'IA adverse une fois son coup terminé.
+// N'importe pas/ne réinitialise pas la position : "new"/"position" avant
+// "vs" si une partie fraîche est voulue.
+void UCI::cmdVs(std::istringstream& is)
+{
+    stopAndJoin();
+
+    int levelA = 0, levelB = 0;
+    if (!(is >> levelA >> levelB)) {
+        std::cerr << ANSI_RED << "Usage: vs <levelA> <levelB>" << ANSI_RESET << std::endl;
+        return;
+    }
+
+    // 0 = humain de ce côté (voir advanceVs), sinon même bornage que
+    // "go depth"/"setopt sdepth" (1..16) et pour la même raison : une
+    // profondeur <= 0 laisserait l'iterative deepening ne tourner aucune fois.
+    vsLevelBlack = levelA == 0 ? 0 : std::min(std::max(levelA, 1), 16);
+    vsLevelWhite = levelB == 0 ? 0 : std::min(std::max(levelB, 1), 16);
+
+    vsRunning = true;
+    advanceVs();
+}
+
+void UCI::advanceVs()
+{
+    // searchThread.joinable() : soit une recherche IA tourne déjà (elle
+    // enchaîne toute seule ci-dessous tant que ce sont des IA, rien à faire
+    // ici), soit un thread précédent a fini sans avoir encore été rejoint -
+    // le prochain stopAndJoin() (systématique en tête de toute commande qui
+    // touche fanorona/search, y compris cmdMove) s'en chargera avant que quoi
+    // que ce soit d'autre ne puisse rappeler advanceVs().
+    if (!vsRunning || fanorona.gameOver() || searchThread.joinable()) {
+        return;
+    }
+
+    if ((fanorona.getCurrentPlayerBlack() ? vsLevelBlack : vsLevelWhite) == 0) {
+        // Trait à l'humain : rien à faire ici, on attend son "move" (ou
+        // l'équivalent synthétisé par le mode curseur), qui rappellera
+        // advanceVs() une fois son tour terminé.
+        return;
+    }
+
+    searchThread = std::thread([this]() {
+        // Enchaîne tant que le trait reste à une IA (niveau non nul) et que
+        // la partie n'est pas finie ; s'arrête (sans se rejoindre elle-même -
+        // ce thread EST searchThread, l'auto-rejoindre provoquerait
+        // std::terminate) dès que c'est au tour de l'humain : un futur "move"
+        // de sa part rappellera advanceVs(), qui relancera alors un nouveau
+        // thread si besoin - c'est ainsi qu'IA-vs-IA s'enchaîne toute seule
+        // tout en laissant la main à un humain quand son tour arrive.
+        while (vsRunning && !fanorona.gameOver()) {
+            const int level = fanorona.getCurrentPlayerBlack() ? vsLevelBlack : vsLevelWhite;
+            if (level == 0) {
+                break;
+            }
+
+            search.setLevel(level);
+
+            // Toujours appliqué même si le coup a été interrompu par "stop"
+            // (search.evaluate() renvoie alors le meilleur coup trouvé
+            // jusque-là) - même comportement que "go run", voir cmdGo.
+            PieceMoveSession* best = search.evaluate(fanorona);
+            applySession(fanorona, *best);
+
+            if (liveDisplay) {
+                liveStreambuf->refresh();
+            }
+
+            if (announceGameOverIfNeeded(fanorona)) {
+                // Pas de "vs stop" ici : "gameover black/white" ci-dessus
+                // signale déjà sans ambiguïté la fin du match. stopAndJoin()
+                // se charge de l'imprimer pour toute AUTRE interruption
+                // (explicite via "stop", ou implicite via une commande qui
+                // en démarre une nouvelle) - vsRunning est déjà à false ici,
+                // donc son futur appel à exchange(false) ne le réimprimera
+                // pas non plus.
+                vsRunning = false;
+                break;
+            }
+        }
+    });
+}
+
 void UCI::cmdSetOption(std::istringstream& is)
 {
     // fanorona est partagée avec le thread de recherche (Search::evaluate en
@@ -455,7 +553,12 @@ void UCI::cmdSetOption(std::istringstream& is)
 // B2") puis "move to C1" puis "move stop".
 void UCI::cmdMove(std::istringstream& is)
 {
-    stopAndJoin();
+    // false : ne met pas fin à un "vs" en cours (voir cmdVs/advanceVs) -
+    // un humain (niveau 0 côté "vs") doit pouvoir jouer ses propres coups
+    // sans arrêter le match ; seuls stopSearching()+join (une éventuelle
+    // recherche IA en cours d'un tour précédent, déjà terminée si c'était au
+    // tour de l'humain) ont lieu ici.
+    stopAndJoin(false);
 
     std::string subToken;
     while (is >> subToken) {
@@ -556,12 +659,21 @@ void UCI::cmdMove(std::istringstream& is)
             const Bitboard removed = fanorona.moveSelectedPiece(vector, percute);
             std::cout << "removed " << squaresToString(removed) << std::endl;
 
-            if (!fanorona.isMovementSessionOpened()) {
+            const bool sessionClosed = !fanorona.isMovementSessionOpened();
+            if (sessionClosed) {
                 std::cout << "move stop" << std::endl;
             }
 
             if (announceGameOverIfNeeded(fanorona)) {
                 return;
+            }
+
+            // Le tour n'est terminé (et donc potentiellement transmis à une
+            // IA d'un "vs" en cours, voir advanceVs) que si la session s'est
+            // refermée - tant qu'elle reste ouverte (chaîne de captures),
+            // c'est toujours à ce même joueur (l'humain) de continuer.
+            if (sessionClosed) {
+                advanceVs();
             }
         } else if (subToken == "stop") {
             const bool wasOpen = fanorona.closeMovementsSession();
@@ -572,6 +684,10 @@ void UCI::cmdMove(std::istringstream& is)
             if (announceGameOverIfNeeded(fanorona)) {
                 return;
             }
+
+            // closeMovementsSession() force la fin du tour : potentiellement
+            // le trait d'une IA d'un "vs" en cours, voir advanceVs.
+            advanceVs();
         } else if (subToken == "check") {
             // Aperçu seul (ancien "removedpieces") : n'appelle pas
             // moveSelectedPiece, ne mute rien, et n'est PAS validé par
@@ -678,10 +794,16 @@ void UCI::cmdDisplay(std::istringstream& is)
     stopAndJoin();
 
     std::string mode;
+    std::string cursor;
     is >> mode;
 
     if (mode == "live") {
         enableLiveDisplay();
+
+        is >> cursor;
+        if (cursor == "cursor") {
+            enterCursorMode();
+        }
     } else if (mode == "classic") {
         disableLiveDisplay();
     } else {
@@ -825,7 +947,12 @@ bool UCI::readLiveLine(std::string& line)
             }
 
             if (ch == 'n' || ch == 'N') {
-                line = "ucinewgame";
+                line = "new";
+                return true;
+            }
+
+            if (ch == 'q' || ch == 'Q') {
+                line = "quit";
                 return true;
             }
 
@@ -968,7 +1095,7 @@ void UCI::cmdHelp()
         "\n"
         "  ufi                                    identify the engine, replies \"fucok\"\n"
         "  isready                                replies \"readyok\"\n"
-        "  ucinewgame                             reset the board to the start position, clear the Tt\n"
+        "  new                             reset the board to the start position, clear the Tt\n"
         "  position startpos [moves <move> ...]   load the start position, then replay full moves\n"
         "  position fen <black> <white> <b|w>\n"
         "                [moves <move> ...]       load an arbitrary bitboard pair + side to move\n"
@@ -982,6 +1109,13 @@ void UCI::cmdHelp()
         "                                          \"bestmove 3 41208 210 A1 < A2 > B2 > C3\"\n"
         "                                          \"run\": once done, also play that bestmove on the board\n"
         "                                          (via the same API as \"move\"), instead of only reporting it\n"
+        "  vs <levelA> <levelB>                    play two \"AIs\" against each other on the current\n"
+        "                                          position - levelA (black) and levelB (white) alternate,\n"
+        "                                          each like \"go depth <level> run\", until game over or\n"
+        "                                          \"stop\"; \"new\"/\"position\" first for a fresh game.\n"
+        "                                          A level of 0 means a human plays that side instead: on\n"
+        "                                          their turn, use \"move\"/cursor mode as usual - the other\n"
+        "                                          side's AI then replies automatically once that turn ends\n"
         "  stop                                    stop the running search and wait for bestmove\n"
         "  setopt mode riatra|vela   force Riatra/Vela mode\n"
         "  setopt first black|white  choose who plays first (and whose turn now)\n"
@@ -1060,14 +1194,14 @@ void UCI::loop()
             break;
         } else if (token == "ufi") {
             cmdUfi();
-        } else if (token == "isready") {
-            cmdIsReady();
-        } else if (token == "ucinewgame") {
+        } else if (token == "new") {
             cmdNewGame();
         } else if (token == "position") {
             cmdPosition(is);
         } else if (token == "go") {
             cmdGo(is);
+        } else if (token == "vs") {
+            cmdVs(is);
         } else if (token == "stop") {
             stopAndJoin();
         } else if (token == "setopt") {
