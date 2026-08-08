@@ -108,21 +108,22 @@ int Search::search(const int depth, int alpha, int beta, const int IDDepth) {
             foundTTEntry++;
 
             // EXACT
+            const int score = fanorona.getCurrentPlayerBlack() ? entry->score : -entry->score;
             if (entry->type & EXACT) {
-                return entry->score;
+                return score;
                 // LOWER BOUND
             } else if (entry->type & LOWERBOUND) {
-                if (entry->score > alpha) {
-                    alpha = entry->score;
+                if (score > alpha) {
+                    alpha = score;
                 }
                 // UPPER BOUND
-            } else if (entry->type & UPPERBOUND && entry->score < beta) {
-                beta = entry->score;
+            } else if (entry->type & UPPERBOUND && score < beta) {
+                beta = score;
             }
 
             // élagage alpha beta
             if (alpha > beta) {
-                return entry->score;
+                return score;
             }
         }
     }
@@ -160,7 +161,7 @@ int Search::search(const int depth, int alpha, int beta, const int IDDepth) {
 
     // pour chaque noeud dont
     // la profondeur est supérieure ou égale à 3
-    if (depth >= 5 && depth != currentIterativeDeepeningLevel) {
+    if (depth >= 6 && depth != currentIterativeDeepeningLevel) {
         // Effectuer une petite recherche à profondeur faible (1 ou 2).
         // 1 pour 4
         // 2 pour toutes les profondeurs > 4
@@ -314,7 +315,7 @@ int Search::search(const int depth, int alpha, int beta, const int IDDepth) {
     childNodesCount = nodesCount - childNodesCount;
 
     // Filtrer les mouvements/scores à mettre dans la table de transposition
-    if (playerMemory && childNodesCount >= (forPonder ? 64 : 20) && bestScore != TIME_ELAPSED_SCORE && std::abs(bestScore) != MAX_SCORE) {
+    if (playerMemory && childNodesCount >= (forPonder ? 64 : 40) && bestScore != TIME_ELAPSED_SCORE && std::abs(bestScore) != MAX_SCORE) {
 
         // const bool saveScore = childNodesCount >= maxNodesCountToSaveForTT;
 
@@ -331,15 +332,14 @@ int Search::search(const int depth, int alpha, int beta, const int IDDepth) {
         // Modifier le type et le score de l'entrée
         if (entry) {
             entry->type = type;
-            entry->score = bestScore;
+            entry->score = fanorona.getCurrentPlayerBlack() ? bestScore : -bestScore;
 
             // entry->save = entry->save || saveScore;
         } else {
             // Sinon,
             // ajouter une nouvelle entrée dans la TT
-            playerMemory->add(fanorona, depth, TTEntry(bestScore, type));
+            playerMemory->add(fanorona, depth, fanorona.getCurrentPlayerBlack() ? bestScore : -bestScore, type);
         }
-
     }
 
 
@@ -358,33 +358,30 @@ int Search::checkUniqueMovableCatchingPiece(int n) {
     uniqueMove.init();
     const bool moveSequenceOver = uniqueMovableCatchingPiece(fanorona, uniqueMove);
 
-    if (uniqueMove.moveCount > 0) {
-        if (moveSequenceOver) {
-            const bool currentPlayerBlack = fanorona.getCurrentPlayerBlack();
-            const Bitboard umOriginPosition = uniqueMove.originPosition;
-            const Bitboard umLastPosition = uniqueMove.lastPosition;
-            const Bitboard umCatchedPieces = uniqueMove.catchedPieces;
+    if (uniqueMove.moveCount == 0) {
+        score = evaluator.evaluateScene(fanorona) - n;
+    } else if (moveSequenceOver) {
+        const bool currentPlayerBlack = fanorona.getCurrentPlayerBlack();
+        const Bitboard umOriginPosition = uniqueMove.originPosition;
+        const Bitboard umLastPosition = uniqueMove.lastPosition;
+        const Bitboard umCatchedPieces = uniqueMove.catchedPieces;
 
-            // do move
-            fanorona.removePieces(umOriginPosition | umCatchedPieces);
-            fanorona.addPieces(umLastPosition, currentPlayerBlack);
+        // do move
+        fanorona.removePieces(umOriginPosition | umCatchedPieces);
+        fanorona.addPieces(umLastPosition, currentPlayerBlack);
 
-            ++nodesCount;
+        ++nodesCount;
 
-            // if move sequence over
-            // continue
-            fanorona.setCurrentPlayerBlack(!currentPlayerBlack);
-            score = -checkUniqueMovableCatchingPiece(n + 1);
-            fanorona.setCurrentPlayerBlack(currentPlayerBlack);
+        // if move sequence over
+        // continue
+        fanorona.setCurrentPlayerBlack(!currentPlayerBlack);
+        score = -checkUniqueMovableCatchingPiece(n + 1);
+        fanorona.setCurrentPlayerBlack(currentPlayerBlack);
 
-            // undo move
-            fanorona.undoMove(umLastPosition, umOriginPosition, umCatchedPieces);
-
-        } else {
-            // evaluate
-            score = evaluator.evaluateScene(fanorona) - n;
-        }
+        // undo move
+        fanorona.undoMove(umLastPosition, umOriginPosition, umCatchedPieces);
     } else {
+        // evaluate
         score = evaluator.evaluateScene(fanorona) - n;
     }
 
@@ -518,6 +515,7 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
     // on commence la recherche itérative à partir d'une profondeur de niveau 2
     // et celles impaires à partir d'une profondeur de niveau 1
     int n = (forPonder ? std::max(level + 1, 8) : level);
+    bool initialMove = false;
     for (
             currentIterativeDeepeningLevel = 1;
         // tant qu'on n'atteind pas le niveau du joeur intelligent dans l'itération
@@ -627,6 +625,7 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
             }
 
             if (!forPonder) {
+                initialMove = true;
                 break;
             }
         }
@@ -672,7 +671,7 @@ PieceMoveSession* Search::evaluate(const Fanorona &f, bool forPonder) {
         ms = last - 1 - getRandomInt(0, last - lastResult - 1);
     }
 
-    if (searchStoped && iterationListener) {
+    if ((searchStoped || initialMove) && iterationListener) {
         const auto now = std::chrono::steady_clock::now();
         const unsigned int elapsedMs = (unsigned int) std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
 

@@ -1,4 +1,25 @@
 #include "fanorona.h"
+#include "move.h"
+
+namespace {
+// Une flèche par direction (LAKA_VECTORS, voir type.h) pour l'affichage du
+// "bestmove" (voir Fanorona::toString) - " " (par défaut) ne devrait
+// normalement jamais être renvoyé, un Vector de session de coup étant
+// toujours l'une des 8 directions ci-dessous.
+const char* arrowForVector(Vector vector) {
+    switch (vector) {
+    case TOP:          return "↑";
+    case BOTTOM:       return "↓";
+    case LEFT:         return "←";
+    case RIGHT:        return "→";
+    case RIGHT_TOP:    return "↗";
+    case LEFT_TOP:     return "↖";
+    case LEFT_BOTTOM:  return "↙";
+    case RIGHT_BOTTOM: return "↘";
+    default:           return " ";
+    }
+}
+}
 
 Fanorona::Fanorona() :
 
@@ -143,7 +164,7 @@ bool Fanorona::threatenedPieces()
     return false;
 }
 */
-std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboard cursor) const {
+std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboard cursor, const PieceMoveSession* bestMove) const {
     // Grille avec en-têtes colonnes "1".."9" et lignes "A".."E" (même
     // notation que notation.h), une lettre/symbole par point, espacés d'une
     // espace : B/W pour une pièce noire/blanche, * pour un point LAKA vide
@@ -152,6 +173,7 @@ std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboar
     // Codes ANSI SGR (colorize=true uniquement) : 34=bleu pour les noires,
     // 33=jaune pour les blanches, 0=reset - un terminal qui ne les interprète
     // pas les affichera tels quels, d'où le paramètre désactivé par défaut.
+    constexpr const char* ANSI_RED = "\033[31m";
     constexpr const char* ANSI_GREEN = "\033[32m";
     constexpr const char* ANSI_CYAN = "\033[36m";
     constexpr const char* ANSI_YELLOW = "\033[33m";
@@ -161,69 +183,114 @@ std::string Fanorona::toString(bool colorize, Bitboard movablePositions, Bitboar
     // Fond blanc pour la case du curseur (mode "curseur" de l'affichage
     // live, voir uci.cpp) : émis avant les codes de couleur/police de la
     // case pour qu'il reste actif dessous jusqu'au reset commun ci-dessous.
-    constexpr const char* ANSI_BG_GREY = "\033[100m";
+    constexpr const char* ANSI_MAGENTA = "\033[95m";
+    constexpr const char* ANSI_BG_GREY = "\033[107m";
     constexpr const char* ANSI_RESET = "\033[0m";
+
+    // Flèches du "bestmove" (voir uci.cpp) : une par case parcourue par la
+    // session AVANT son dernier pas (case d'origine comprise - la case
+    // d'arrivée finale, elle, n'a pas de "direction suivante" à indiquer et
+    // garde son affichage normal). Indexé par lsb(case) : NULL_VECTOR (0),
+    // qu'aucun Vector réel ne vaut, sert de "pas de flèche ici". Vert pour
+    // une capture par percute, bleu pour une aspire (arrowPercuteByBit).
+    Vector arrowVectorByBit[64] = {};
+    bool arrowPercuteByBit[64] = {};
+    if (bestMove) {
+        Bitboard position = bestMove->originPosition;
+        for (int i = 0; i < bestMove->moveCount; ++i) {
+            const Vector vector = bestMove->moves[i].vector;
+            const int bit = lsb(position);
+            arrowVectorByBit[bit] = vector;
+            arrowPercuteByBit[bit] = bestMove->moves[i].percute;
+            position = movePosition(position, vector);
+        }
+    }
 
     std::string result = "  ";
 
     for (int y = 0; y < 9; ++y) {
+        if (colorize && ((FILE_1 << y) & cursor)) {
+            result += ANSI_BOLD;
+            result += ANSI_GREEN;
+        }
+        result += ' ';
         result += char('1' + y);
         result += ' ';
+        if (colorize && ((FILE_1 << y) & cursor)) result += ANSI_RESET;
     }
+
     result += '\n';
 
     for (int x = 0; x < 5; ++x) {
+        if (colorize && ((RANK_1 << (x * COLUMN_COUNT)) & cursor)) {
+            result += ANSI_BOLD;
+            result += ANSI_GREEN;
+        }
         result += char('A' + x);
         result += ' ';
+        if (colorize && ((RANK_1 << (x * COLUMN_COUNT)) & cursor)) result += ANSI_RESET;
 
         for (int y = 0; y < 9; ++y) {
             const Bitboard position = p(x, y);
 
             if (colorize && (position & cursor)) {
                 result += ANSI_BG_GREY;
+                result += ANSI_DIM;
             }
 
-            if (blackBitboard & position) {
+            const Vector arrowVector = bestMove ? arrowVectorByBit[lsb(position)] : NULL_VECTOR;
+
+            if (arrowVector != NULL_VECTOR) {
+                // Remplace l'affichage normal de cette case (pièce comprise,
+                // à l'origine) par la flèche de direction - vert pour une
+                // capture par percute depuis cette case, bleu pour aspire.
+                if (colorize) {
+                    if (position & bestMove->originPosition) {
+                        result += ANSI_BLINK;
+                    }
+                    result += ANSI_BOLD;
+                    result += arrowPercuteByBit[lsb(position)] ? ANSI_GREEN : ANSI_MAGENTA;
+                }
+                result += ' ';
+                result += arrowForVector(arrowVector);
+                result += ' ';
+            } else if (blackBitboard & position) {
                 if (colorize) {
                     if (position & selectedPieceCurrentPosition) result += ANSI_BOLD;
                     else if (position & movablePositions) result += ANSI_BLINK;
                     result += ANSI_CYAN;
                 }
-                result += 'B';
-                if (colorize) result += ANSI_RESET;
+                result += " ◯ ";
             } else if (whiteBitboard & position) {
                 if (colorize) {
                     if (position & selectedPieceCurrentPosition) result += ANSI_BOLD;
                     else if (position & movablePositions) result += ANSI_BLINK;
                     result += ANSI_YELLOW;
                 }
-                result += 'W';
-                if (colorize) result += ANSI_RESET;
+                result += " ⬤ ";
             } else if (position & LAKA) {
                 if (colorize) {
-                    if (position & traveledPositions) result += ANSI_DIM;
+                    if (position & traveledPositions) result += ANSI_BOLD;
                     else if (position & movablePositions) {
                         result += ANSI_GREEN;
                         result += ANSI_BLINK;
-                    }
+                    } else result += ANSI_DIM;
                 }
-                result += '*';
-                if (colorize) result += ANSI_RESET;
+                result += " * ";
             } else {
                 if (colorize) {
-                    if (position & traveledPositions) result += ANSI_DIM;
+                    if (position & traveledPositions) result += ANSI_BOLD;
                     else if (position & movablePositions) {
                         result += ANSI_GREEN;
                         result += ANSI_BLINK;
-                    }
+                    } else result += ANSI_DIM;
                 }
-                result += '+';
-                if (colorize) result += ANSI_RESET;
+                result += " + ";
             }
 
-            result += ' ';
+            if (colorize) result += ANSI_RESET;
         }
-
+        
         result += '\n';
     }
 

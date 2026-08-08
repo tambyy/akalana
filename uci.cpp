@@ -15,6 +15,7 @@
 // indépendant de la plateforme.
 #include <conio.h>
 #include <io.h>
+#include <cstdlib>
 
 namespace {
 // Déclarée ici (définie plus bas, dans le même espace de noms anonyme -
@@ -73,6 +74,40 @@ public:
         redraw(lastLine);
     }
 
+    // Met à jour le texte du menu horizontal (mode "menu", voir
+    // UCI::buildMenuText/readLiveLine) et redessine aussitôt - même principe
+    // que refreshWithCursor : newMenuText reste actif (via le membre menuText
+    // ci-dessous) pour tous les redessins suivants jusqu'au prochain appel.
+    // "" (hors mode menu) n'ajoute rien à l'affichage.
+    void refreshWithMenu(const std::string& newMenuText)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        menuText = newMenuText;
+        redraw(lastLine);
+    }
+
+    // Mémorise le coup à indiquer par des flèches (voir Fanorona::toString)
+    // la prochaine fois qu'une ligne "bestmove ..." est affichée - appelé par
+    // UCI::UCI()'s iterationListener juste avant d'imprimer une telle ligne.
+    // Ne redessine pas lui-même (la ligne "bestmove ..." elle-même,
+    // imprimée juste après via std::cout, s'en charge à travers overflow()).
+    void setPendingBestMove(const PieceMoveSession& session)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        pendingBestMove = session;
+        hasPendingBestMove = true;
+    }
+
+    // Oublie le coup stashé - appelé une fois qu'une IA a fini de jouer ses
+    // pièces (applySession()), pour que les flèches ne pointent plus un
+    // mouvement déjà joué. Ne redessine pas lui-même : appelé juste avant le
+    // refresh() qui suit déjà l'application du coup (cmdGo/advanceVs).
+    void clearPendingBestMove()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        hasPendingBestMove = false;
+    }
+
 protected:
     int overflow(int ch) override
     {
@@ -101,8 +136,22 @@ private:
     {
         lastLine = line;
 
+        // Les flèches de bestMove ne sont montrées que tant que la dernière
+        // ligne affichée EST une ligne "bestmove ..." - dès qu'une autre
+        // sortie survient (erreur, "selectok", "gameover ...", une ligne
+        // "bestmove ..." d'une AUTRE recherche pas encore stashée ici, etc.),
+        // elles disparaissent d'elles-mêmes au prochain redraw, sans qu'il
+        // soit nécessaire de les effacer explicitement ailleurs dans le code.
+        const bool showBestMove = hasPendingBestMove && lastLine.rfind("bestmove ", 0) == 0;
+
         std::string screen = "\x1B[2J\x1B[H";
-        screen += fanorona.toString(true, fanorona.getSelectedPieceCurrentPosition() ? movablePositionsBitboard(fanorona) : movablePiecesBitboard(fanorona), cursor);
+        screen += fanorona.toString(
+                true,
+                fanorona.getSelectedPieceCurrentPosition() ? movablePositionsBitboard(fanorona) : movablePiecesBitboard(fanorona),
+                cursor,
+                showBestMove ? &pendingBestMove : nullptr
+        );
+        screen += menuText;
         screen += '\n';
         screen += lastLine;
         screen += '\n';
@@ -115,6 +164,9 @@ private:
     std::string lineBuffer;
     std::string lastLine;
     Bitboard cursor = 0ull;
+    std::string menuText;
+    PieceMoveSession pendingBestMove;
+    bool hasPendingBestMove = false;
     std::mutex mutex;
 };
 
@@ -214,13 +266,14 @@ constexpr const char* ANSI_RESET = "\x1B[0m";
 
 UCI::UCI()
 {
+    system("chcp 65001");
     std::cout << "FANORONA AKALANA ..." << std::endl;
     initMobableBitboard();
     generateAllOccupations();
     initAttack();
     search.setTt(&tt);
-    search.setMaxEvaluationTime(16000);
-    search.setLevel(16);
+    search.setMaxEvaluationTime(12000);
+    search.setLevel(6);
 
     // Rapporte la progression de la recherche au fil de l'iterative
     // deepening (appelé depuis le thread de "go", voir cmdGo) : une ligne
@@ -228,11 +281,24 @@ UCI::UCI()
     // <temps> <mouvements>" que le bestmove final imprimé par cmdGo une fois
     // evaluate() terminé (qui peut malgré tout différer légèrement - tirage
     // aléatoire parmi les meilleurs coups à égalité, voir Search::evaluate).
-    search.setIterationListener([](unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs) {
+    search.setIterationListener([this](unsigned int depth, unsigned int nodes, const PieceMoveSession& bestMove, unsigned int elapsedMs) {
+        // Stashé AVANT d'imprimer la ligne "bestmove ..." : c'est cette
+        // ligne, une fois traitée par LiveDisplayStreambuf::overflow(), qui
+        // déclenche le redraw montrant les flèches (voir
+        // LiveDisplayStreambuf::redraw()/setPendingBestMove).
+        if (liveDisplay) {
+            liveStreambuf->setPendingBestMove(bestMove);
+        }
+
         std::cout << "bestmove " << depth << " " << nodes << " " << elapsedMs << " " << moveToDisplayString(bestMove) << std::endl;
     });
 
     std::cout << "Ready, have fun :) !" << std::endl;
+
+    // std::cout << pretty(fanorona.getBlackBitboard(), true) << std::endl << std::endl;
+    // std::cout << pretty(symmetricXPosition(fanorona.getBlackBitboard()), true) << std::endl << std::endl;
+    // std::cout << pretty(symmetricYPosition(fanorona.getBlackBitboard()), true) << std::endl << std::endl;
+    // std::cout << pretty(symmetricXYPosition(fanorona.getBlackBitboard()), true) << std::endl << std::endl;
 
     enableLiveDisplay();
     enterCursorMode();
@@ -281,6 +347,11 @@ void UCI::cmdNewGame()
     fanorona = Fanorona();
     tt.clear();
     liveStreambuf->refresh();
+
+    if (vsLevelBlack > 0 || vsLevelWhite > 0) {
+        vsRunning = true;
+        advanceVs();
+    }
 }
 
 void UCI::cmdPosition(std::istringstream& is)
@@ -391,6 +462,12 @@ void UCI::cmdGo(std::istringstream& is)
             // réaffichage supplémentaire, le plateau resterait périmé en
             // mode live tant qu'aucune nouvelle ligne n'est imprimée.
             if (liveDisplay) {
+                // Le coup indiqué par les flèches vient d'être joué : ne
+                // plus les montrer (voir clearPendingBestMove), sans quoi
+                // elles resteraient affichées - lastLine est encore la
+                // dernière ligne "bestmove ...", inchangée depuis - pour un
+                // coup déjà appliqué au lieu d'un coup encore à jouer.
+                liveStreambuf->clearPendingBestMove();
                 liveStreambuf->refresh();
             }
         }
@@ -468,6 +545,9 @@ void UCI::advanceVs()
             applySession(fanorona, *best);
 
             if (liveDisplay) {
+                // Le coup indiqué par les flèches vient d'être joué : ne
+                // plus les montrer (voir clearPendingBestMove/cmdGo).
+                liveStreambuf->clearPendingBestMove();
                 liveStreambuf->refresh();
             }
 
@@ -503,6 +583,12 @@ void UCI::cmdSetOption(std::istringstream& is)
 
     if (name == "mode") {
         fanorona.setMode(value == "vela" ? MODE_VELA : MODE_RIATRA);
+        if (value == "vela") {
+            std::string vela;
+            is >> vela;
+
+            fanorona.setVelaBlack(vela == "black");
+        }
     } else if (name == "first") {
         // Choisit qui joue en premier (et donc, à qui c'est le tour tout de
         // suite : setFirstPlayerBlack met aussi currentPlayerBlack à jour).
@@ -553,6 +639,10 @@ void UCI::cmdSetOption(std::istringstream& is)
 // B2") puis "move to C1" puis "move stop".
 void UCI::cmdMove(std::istringstream& is)
 {
+    if (search.isSearching()) {
+        return;
+    }
+
     // false : ne met pas fin à un "vs" en cours (voir cmdVs/advanceVs) -
     // un humain (niveau 0 côté "vs") doit pouvoir jouer ses propres coups
     // sans arrêter le match ; seuls stopSearching()+join (une éventuelle
@@ -567,17 +657,17 @@ void UCI::cmdMove(std::istringstream& is)
             is >> squareToken;
 
             const Bitboard square = stringToSquare(squareToken);
-            if (square == 0ull) {
-                std::cerr << ANSI_RED << "Invalid square: " << squareToken << ANSI_RESET << std::endl;
-                return;
-            }
+            // if (square == 0ull) {
+            //     std::cerr << ANSI_RED << "Invalid square: " << squareToken << ANSI_RESET << std::endl;
+            //     return;
+            // }
 
             if (fanorona.isMovementSessionOpened()) {
                 std::cerr << ANSI_RED << "Cannot select: a movement session is already open (move to/stop first)" << ANSI_RESET << std::endl;
                 return;
             }
 
-            if (!isPieceMovable(fanorona, square)) {
+            if (square != 0ull && !isPieceMovable(fanorona, square)) {
                 std::cerr << ANSI_RED << "Illegal selection: no legal move for the piece at " << squareToken << ANSI_RESET << std::endl;
                 return;
             }
@@ -890,15 +980,50 @@ bool UCI::readLiveLine(std::string& line)
                 return false;
             }
 
+            if (ch == 'm' || ch == 'M') {
+                toggleMenuMode();
+                continue;
+            }
+
             if (ch == 0 || ch == 0xE0) {
                 // Touche spéciale (flèches, F1..) : préfixée par un octet
                 // "touche étendue" avant le vrai code, sur Windows.
-                switch (_getch()) {
-                case 72: moveCursor(TOP);    break; // Up
-                case 80: moveCursor(BOTTOM); break; // Down
-                case 75: moveCursor(LEFT);   break; // Left
-                case 77: moveCursor(RIGHT);  break; // Right
-                default: break;
+                const int ext = _getch();
+
+                if (menuMode) {
+                    // Menu ouvert : gauche/droite naviguent (entre les 3
+                    // entrées, ou entre les choix du sous-menu ouvert - voir
+                    // moveMenuFocus) ; haut/bas sans effet.
+                    if (ext == 75) {
+                        moveMenuFocus(-1); // Left
+                    } else if (ext == 77) {
+                        moveMenuFocus(1); // Right
+                    }
+                } else {
+                    switch (ext) {
+                    case 72: moveCursor(TOP);    break; // Up
+                    case 80: moveCursor(BOTTOM); break; // Down
+                    case 75: moveCursor(LEFT);   break; // Left
+                    case 77: moveCursor(RIGHT);  break; // Right
+                    default: break;
+                    }
+                }
+
+                continue;
+            }
+
+            if (menuMode) {
+                // Menu ouvert : Entrée ouvre le sous-menu de l'entrée
+                // focalisée, ou y applique le choix focalisé s'il est déjà
+                // ouvert (voir openMenuSubmenu/applyMenuSelection). Tout le
+                // reste (Tab, p/a/x/i/r/n/q) est sans effet tant qu'on est
+                // dans le menu - seul 'm' (traité plus haut) en ressort.
+                if (ch == '\r' || ch == '\n') {
+                    if (menuSubmenuOpen) {
+                        applyMenuSelection();
+                    } else {
+                        openMenuSubmenu();
+                    }
                 }
 
                 continue;
@@ -915,7 +1040,9 @@ bool UCI::readLiveLine(std::string& line)
                 // to", percute/aspire auto-détecté comme d'habitude par
                 // cmdMove). Erreurs (case vide/illégale, etc.) rapportées
                 // normalement par cmdMove, sans traitement spécial ici.
-                line = fanorona.getSelectedPieceCurrentPosition()
+                line = fanorona.getSelectedPieceCurrentPosition() == cursorPosition ?
+                        "move from " + squareToString(0ull) :
+                        fanorona.getSelectedPieceCurrentPosition()
                         ? "move to " + squareToString(cursorPosition)
                         : "move from " + squareToString(cursorPosition);
                 return true;
@@ -937,7 +1064,7 @@ bool UCI::readLiveLine(std::string& line)
             }
 
             if (ch == 'i' || ch == 'I') {
-                line = "go";
+                line = "go depth 16";
                 return true;
             }
 
@@ -1063,17 +1190,31 @@ bool UCI::readLiveLine(std::string& line)
 
 void UCI::moveCursor(Vector direction)
 {
-    const Bitboard next = movePosition(cursorPosition, direction);
+    // Contrairement à movePosition (simple décalage de bits, qui sortirait
+    // du plateau en bord de rangée/colonne), on raisonne ici en coordonnées
+    // (x=ligne A..E, y=colonne 1..9 - même décodage que p(x, y), voir
+    // bitboard.h) pour boucler d'un bord à l'autre : tout à gauche + LEFT =>
+    // tout à droite, tout en haut + TOP => tout en bas, etc. (+4 et +8 plutôt
+    // que -1 pour rester positif avant le modulo, C++ ne garantissant pas le
+    // signe d'un modulo négatif).
+    const int i = lsb(cursorPosition);
+    int x = i / COLUMN_COUNT;
+    int y = (i % COLUMN_COUNT) - 1;
 
-    // movePosition peut sortir du plateau (décalage vers/depuis les bits
-    // morts de padding en bord de rangée, ou hors des 64 bits) : FRAME est le
-    // masque des 45 cases réelles, donc un déplacement invalide retombe
-    // toujours en dehors - le curseur reste alors sur place, pas de
-    // "wraparound" d'un bord à l'autre.
-    if (next & FRAME) {
-        cursorPosition = next;
-        liveStreambuf->refreshWithCursor(cursorPosition);
+    if (direction == TOP) {
+        x = (x + 4) % 5;
+    } else if (direction == BOTTOM) {
+        x = (x + 1) % 5;
+    } else if (direction == LEFT) {
+        y = (y + 8) % 9;
+    } else if (direction == RIGHT) {
+        y = (y + 1) % 9;
+    } else {
+        return;
     }
+
+    cursorPosition = p(x, y);
+    liveStreambuf->refreshWithCursor(cursorPosition);
 }
 
 void UCI::enterCursorMode()
@@ -1086,6 +1227,153 @@ void UCI::exitCursorMode()
 {
     cursorMode = false;
     liveStreambuf->refreshWithCursor(0ull);
+
+    // Le menu (voir plus bas) n'a de sens qu'en mode curseur : le refermer
+    // ici évite un état périmé (menuMode resterait vrai) si le mode curseur
+    // est réactivé plus tard, et efface son affichage tout de suite.
+    if (menuMode) {
+        menuMode = false;
+        menuSubmenuOpen = false;
+        liveStreambuf->refreshWithMenu("");
+    }
+}
+
+// Voir la déclaration dans uci.h pour la vue d'ensemble du menu horizontal
+// affiché sous le plateau. 'm' (dans readLiveLine) l'ouvre/le referme
+// toujours focalisé sur "Mode" et sous-menu fermé, pour un point de départ
+// prévisible.
+void UCI::toggleMenuMode()
+{
+    menuMode = !menuMode;
+    menuFocusIndex = 0;
+    menuSubmenuOpen = false;
+    liveStreambuf->refreshWithMenu(buildMenuText());
+}
+
+// Gauche/droite (direction = -1/+1) : entre les 3 entrées du menu si aucun
+// sous-menu n'est ouvert, entre les choix du sous-menu ouvert sinon - dans
+// les deux cas, boucle d'un bout à l'autre (même esprit que moveCursor sur
+// le plateau).
+void UCI::moveMenuFocus(int direction)
+{
+    if (menuSubmenuOpen) {
+        const int choiceCount = menuFocusIndex == 0 ? 3 : 17;
+        menuSubmenuIndex = (menuSubmenuIndex + direction + choiceCount) % choiceCount;
+    } else {
+        menuFocusIndex = (menuFocusIndex + direction + 3) % 3;
+    }
+
+    liveStreambuf->refreshWithMenu(buildMenuText());
+}
+
+// Index (dans son sous-menu) de la valeur actuelle de l'entrée itemIndex :
+// 0/1/2 pour Riatra/Vela black/Vela white (Mode), ou directement le niveau
+// 0..16 pour AI Black/White (vsLevelBlack/vsLevelWhite étant déjà ces
+// index-là). Utilisé à la fois pour l'affichage (buildMenuText) et pour
+// initialiser la sélection à l'ouverture d'un sous-menu (openMenuSubmenu).
+int UCI::currentMenuChoiceIndex(int itemIndex)
+{
+    if (itemIndex == 0) {
+        return fanorona.getMode() != MODE_VELA ? 0 : (fanorona.getVelaBlack() ? 1 : 2);
+    }
+
+    return itemIndex == 1 ? vsLevelBlack : vsLevelWhite;
+}
+
+void UCI::openMenuSubmenu()
+{
+    menuSubmenuOpen = true;
+    menuSubmenuIndex = currentMenuChoiceIndex(menuFocusIndex);
+    liveStreambuf->refreshWithMenu(buildMenuText());
+}
+
+// Applique le choix focalisé du sous-menu ouvert (menuFocusIndex/
+// menuSubmenuIndex) et referme ce sous-menu. stopAndJoin(false) d'abord :
+// fanorona/vsLevelBlack/vsLevelWhite sont aussi lus par un éventuel thread de
+// recherche IA (voir advanceVs) - comme cmdMove, on n'arrête que la recherche
+// en cours (si besoin) sans mettre fin à un "vs" déjà en pause pour un tour
+// humain. advanceVs() ensuite : relance/poursuit la recherche IA si les
+// nouveaux réglages (notamment un niveau non nul) l'appellent.
+void UCI::applyMenuSelection()
+{
+    stopAndJoin(false);
+
+    if (menuFocusIndex == 0) {
+        if (menuSubmenuIndex == 0) {
+            fanorona.setMode(MODE_RIATRA);
+        } else {
+            fanorona.setMode(MODE_VELA);
+            fanorona.setVelaBlack(menuSubmenuIndex == 1);
+        }
+    } else if (menuFocusIndex == 1) {
+        vsLevelBlack = menuSubmenuIndex;
+        vsRunning = true;
+    } else {
+        vsLevelWhite = menuSubmenuIndex;
+        vsRunning = true;
+    }
+
+    menuSubmenuOpen = false;
+
+    advanceVs();
+
+    liveStreambuf->refreshWithMenu(buildMenuText());
+}
+
+// Construit le texte du menu horizontal ("" si menuMode est faux, donc rien
+// n'est affiché sous le plateau) : "Label: valeur" pour chaque entrée,
+// l'entrée focalisée en vidéo inversée (ANSI SGR 7) - ou, pour l'entrée dont
+// le sous-menu est ouvert, la liste de ses choix à la place de sa valeur,
+// avec le choix focalisé en vidéo inversée au lieu de l'entrée entière.
+std::string UCI::buildMenuText()
+{
+    if (!menuMode) {
+        return "";
+    }
+
+    constexpr const char* ANSI_REVERSE = "\x1B[7m";
+    constexpr const char* ANSI_RESET = "\x1B[0m";
+    static const char* const labels[3] = {"Mode", "AI Black", "AI White"};
+
+    std::string result = "\n";
+
+    for (int item = 0; item < 3; ++item) {
+        if (item > 0) {
+            result += "   ";
+        }
+
+        result += labels[item];
+        result += ": ";
+
+        std::vector<std::string> choices;
+        if (item == 0) {
+            choices = {"Riatra", "Vela black", "Vela white"};
+        } else {
+            for (int level = 0; level <= 16; ++level) {
+                choices.push_back(std::to_string(level));
+            }
+        }
+
+        if (item == menuFocusIndex && menuSubmenuOpen) {
+            for (std::size_t i = 0; i < choices.size(); ++i) {
+                if (i > 0) {
+                    result += ' ';
+                }
+
+                const bool highlighted = static_cast<int>(i) == menuSubmenuIndex;
+                if (highlighted) result += ANSI_REVERSE;
+                result += choices[i];
+                if (highlighted) result += ANSI_RESET;
+            }
+        } else {
+            const bool focused = item == menuFocusIndex;
+            if (focused) result += ANSI_REVERSE;
+            result += choices[currentMenuChoiceIndex(item)];
+            if (focused) result += ANSI_RESET;
+        }
+    }
+
+    return result;
 }
 
 void UCI::cmdHelp()
@@ -1123,7 +1411,7 @@ void UCI::cmdHelp()
         "  setopt sdepth <n>         preset the depth used by a later \"go\" (no argument)\n"
         "\n"
         "  move from <square>                     select a piece (must have a legal move)\n"
-        "  move to <square> [p|a]                 move it; p/a optional, auto-detected unless ambiguous\n"
+        "  move to <square>                       move it; p/a optional, auto-detected unless ambiguous\n"
         "  move percute <square>                  same as \"to <square> p\", spelled out (alias: \">\")\n"
         "  move aspire <square>                   same as \"to <square> a\", spelled out (alias: \"<\")\n"
         "  move stop                              end the current capture chain\n"
@@ -1149,15 +1437,18 @@ void UCI::cmdHelp()
         "                                          Enter selects a piece there (\"move from\") or moves the\n"
         "                                          selected piece there (\"move to\"), p/a force percute/\n"
         "                                          aspire, x ends the chain (\"move stop\"), i/r run \"go\"/\n"
-        "                                          \"go run\" (see setopt stime/sdepth to preset them) -\n"
+        "                                          \"go run\" (see setopt stime/sdepth to preset them), m\n"
+        "                                          toggles a settings menu below the board (Mode: Riatra/\n"
+        "                                          Vela black/Vela white, AI Black/AI White: 0-16, 0 =\n"
+        "                                          human) - left/right move between entries or, once Enter\n"
+        "                                          opens one, between its choices; Enter again applies the\n"
+        "                                          highlighted choice immediately and closes it; m always\n"
+        "                                          exits the menu, discarding an unapplied open submenu -\n"
         "                                          not available over a redirected/piped stdin (scripts, tests)\n"
         "  display classic                        back to normal scrolling output (default)\n"
         "\n"
         "  help, ?                                this message\n"
         "  quit                                   stop any running search and exit\n"
-        "\n"
-        "Square notation: <row A-E><column 1-9>, e.g. \"A1\"..\"E9\". A full move is\n"
-        "<origin><dest1><letter1><dest2><letter2>...\n"
         << std::flush;
 }
 

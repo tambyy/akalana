@@ -155,6 +155,32 @@ private:
     void moveCursor(Vector direction);
     void enterCursorMode();
     void exitCursorMode();
+
+    // Menu horizontal affiché sous le plateau, en mode curseur uniquement :
+    // 'm' bascule dedans/dehors (voir readLiveLine). 3 entrées navigables aux
+    // flèches gauche/droite - Mode (0), AI Black (1), AI White (2), indexées
+    // par menuFocusIndex. Entrée ouvre le sous-menu de l'entrée focalisée
+    // (ses choix - "Riatra"/"Vela black"/"Vela white" pour Mode, "0".."16"
+    // pour AI Black/White - remplacent alors son affichage) ; gauche/droite y
+    // naviguent à leur tour (menuSubmenuIndex) ; Entrée y applique
+    // immédiatement le choix focalisé (fanorona.setMode/setVelaBlack pour
+    // Mode, vsLevelBlack/vsLevelWhite + advanceVs() pour AI Black/White - un
+    // niveau non nul y démarre/poursuit un "vs" comme le ferait la commande
+    // "vs") et referme le sous-menu. Haut/bas et les autres touches du mode
+    // curseur (p/a/x/i/r/n/q) sont sans effet tant que le menu est ouvert -
+    // seul 'm' en ressort (annulant au passage un sous-menu resté ouvert,
+    // sans appliquer son choix).
+    bool menuMode = false;
+    int menuFocusIndex = 0;
+    bool menuSubmenuOpen = false;
+    int menuSubmenuIndex = 0;
+
+    void toggleMenuMode();
+    void moveMenuFocus(int direction);
+    void openMenuSubmenu();
+    void applyMenuSelection();
+    int currentMenuChoiceIndex(int itemIndex);
+    std::string buildMenuText();
 };
 
 #endif // UCI_H

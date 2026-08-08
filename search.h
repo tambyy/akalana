@@ -117,6 +117,8 @@ public:
     void startPondering(const Fanorona& f);
     void stopPondering();
 
+    bool isSearching() const;
+
     /**
      * ITERATIVE DEEPENING
      *
@@ -190,6 +192,10 @@ inline bool PieceMovementComparator(const PieceMoveSession& ms1, const PieceMove
 
 inline void Search::startSearching() {
     searchStoped = false;
+}
+
+inline bool Search::isSearching() const {
+    return !searchStoped;
 }
 
 inline void Search::stopSearching() {

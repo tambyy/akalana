@@ -76,7 +76,7 @@ Bitboard movePositionBack(const Bitboard position, const Vector vector);
  * @return la position symétrique
  *         de position
  */
-Bitboard reversePosition(const Bitboard position);
+// Bitboard reversePosition(const Bitboard position);
 
 /**
  *
@@ -103,7 +103,7 @@ int getYPosition(const Bitboard position);
  * @param position
  * @return
  */
-std::string pretty(const Bitboard position);
+std::string pretty(const Bitboard position, const bool colorize = false);
 
 /**
  *
@@ -111,7 +111,7 @@ std::string pretty(const Bitboard position);
  * @param position2
  * @return
  */
-std::string pretty(const Bitboard position1, const Bitboard position2);
+std::string pretty(const Bitboard position1, const Bitboard position2, const bool colorize = false);
 
 std::string prettyPoint(const Bitboard position);
 
@@ -987,7 +987,7 @@ constexpr Bitboard FILE_8 = FILE_7 << 1;
 constexpr Bitboard FILE_9 = FILE_8 << 1;
 
 /**
- * @brief FILES1
+ * @brief FILES123
  *
  * X  X  X  .  .  .  .  .  .
  * X  X  X  .  .  .  .  .  .
@@ -996,12 +996,12 @@ constexpr Bitboard FILE_9 = FILE_8 << 1;
  * X  X  X  .  .  .  .  .  .
  *
  */
-constexpr Bitboard FILES1 =
+constexpr Bitboard FILES123 =
         FILE_1 |
         FILE_2 |
         FILE_3;
 /**
- * @brief FILES2
+ * @brief FILES456
  *
  * .  .  .  X  X  X  .  .  .
  * .  .  .  X  X  X  .  .  .
@@ -1010,12 +1010,12 @@ constexpr Bitboard FILES1 =
  * .  .  .  X  X  X  .  .  .
  *
  */
-constexpr Bitboard FILES2 =
+constexpr Bitboard FILES456 =
         FILE_4 |
         FILE_5 |
         FILE_6;
 /**
- * @brief FILES3
+ * @brief FILES789
  *
  * .  .  .  .  .  .  X  X  X
  * .  .  .  .  .  .  X  X  X
@@ -1024,13 +1024,109 @@ constexpr Bitboard FILES2 =
  * .  .  .  .  .  .  X  X  X
  *
  */
-constexpr Bitboard FILES3 =
+constexpr Bitboard FILES789 =
         FILE_7 |
         FILE_8 |
         FILE_9;
 
 /**
- * @brief RANKS1
+ * @brief FILES1234
+ *
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ *
+ */
+constexpr Bitboard FILES1234 =
+        FILE_1 |
+        FILE_2 |
+        FILE_3 |
+        FILE_4;
+
+/**
+ * @brief FILES6789
+ *
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ *
+ */
+constexpr Bitboard FILES6789 =
+        FILE_6 |
+        FILE_7 |
+        FILE_8 |
+        FILE_9;
+
+/**
+ * @brief FILES1267
+ *
+ * X  X  .  .  .  X  X  .  .
+ * X  X  .  .  .  X  X  .  .
+ * X  X  .  .  .  X  X  .  .
+ * X  X  .  .  .  X  X  .  .
+ * X  X  .  .  .  X  X  .  .
+ *
+ */
+constexpr Bitboard FILES1267 =
+        FILE_1 |
+        FILE_2 |
+        FILE_6 |
+        FILE_7;
+
+/**
+ * @brief FILES3489
+ *
+ * .  .  X  X  .  .  .  X  X
+ * .  .  X  X  .  .  .  X  X
+ * .  .  X  X  .  .  .  X  X
+ * .  .  X  X  .  .  .  X  X
+ * .  .  X  X  .  .  .  X  X
+ *
+ */
+constexpr Bitboard FILES3489 =
+        FILE_3 |
+        FILE_4 |
+        FILE_8 |
+        FILE_9;
+
+/**
+ * @brief FILES1368
+ *
+ * X  .  X  .  .  X  .  X  .
+ * X  .  X  .  .  X  .  X  .
+ * X  .  X  .  .  X  .  X  .
+ * X  .  X  .  .  X  .  X  .
+ * X  .  X  .  .  X  .  X  .
+ *
+ */
+constexpr Bitboard FILES1368 =
+        FILE_1 |
+        FILE_3 |
+        FILE_6 |
+        FILE_8;
+
+/**
+ * @brief FILES2479
+ *
+ * .  X  .  X  .  .  X  .  X
+ * .  X  .  X  .  .  X  .  X
+ * .  X  .  X  .  .  X  .  X
+ * .  X  .  X  .  .  X  .  X
+ * .  X  .  X  .  .  X  .  X
+ *
+ */
+constexpr Bitboard FILES2479 =
+        FILE_2 |
+        FILE_4 |
+        FILE_7 |
+        FILE_9;
+
+/**
+ * @brief RANKS12
  *
  * X  X  X  X  X  X  X  X  X
  * X  X  X  X  X  X  X  X  X
@@ -1039,11 +1135,54 @@ constexpr Bitboard FILES3 =
  * .  .  .  .  .  .  .  .  .
  *
  */
-constexpr Bitboard RANKS1 =
+constexpr Bitboard RANKS12 =
         RANK_1 |
         RANK_2;
+
 /**
- * @brief RANKS2
+ * @brief RANKS14
+ *
+ * X  X  X  X  X  X  X  X  X
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * X  X  X  X  X  X  X  X  X
+ * .  .  .  .  .  .  .  .  .
+ *
+ */
+constexpr Bitboard RANKS14 =
+        RANK_1 |
+        RANK_4;
+
+/**
+ * @brief RANKS25
+ *
+ * .  .  .  .  .  .  .  .  .
+ * X  X  X  X  X  X  X  X  X
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * X  X  X  X  X  X  X  X  X
+ *
+ */
+constexpr Bitboard RANKS25 =
+        RANK_2 |
+        RANK_5;
+
+/**
+ * @brief RANKS45
+ *
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * X  X  X  X  X  X  X  X  X
+ * X  X  X  X  X  X  X  X  X
+ *
+ */
+constexpr Bitboard RANKS45 =
+        RANK_4 |
+        RANK_5;
+
+/**
+ * @brief RANKS34
  *
  * .  .  .  .  .  .  .  .  .
  * .  .  .  .  .  .  .  .  .
@@ -1052,9 +1191,57 @@ constexpr Bitboard RANKS1 =
  * .  .  .  .  .  .  .  .  .
  *
  */
-constexpr Bitboard RANKS2 =
+constexpr Bitboard RANKS34 =
         RANK_3 |
         RANK_4;
+
+/**
+ * @brief AREA12x1234
+ *
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ *
+ */
+constexpr Bitboard AREA12x1234 = RANKS12 & FILES1234;
+
+/**
+ * @brief AREA12x6789
+ *
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ *
+ */
+constexpr Bitboard AREA12x6789 = RANKS12 & FILES6789;
+
+/**
+ * @brief AREA34x1234
+ *
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ * X  X  X  X  .  .  .  .  .
+ *
+ */
+constexpr Bitboard AREA34x1234 = RANKS34 & FILES1234;
+
+/**
+ * @brief AREA34x6789
+ *
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  .  .  .  .
+ * .  .  .  .  .  X  X  X  X
+ * .  .  .  .  .  X  X  X  X
+ *
+ */
+constexpr Bitboard AREA34x6789 = RANKS34 & FILES6789;
 
 
 /**
@@ -1195,9 +1382,9 @@ inline int bitCount(const Bitboard bitboard) {
     return __builtin_popcountll(bitboard);
 }
 
-inline int reverseBits(const Bitboard bitboard) {
+/*inline int reverseBits(const Bitboard bitboard) {
     return __builtin_bswap64(bitboard);
-}
+}*/
 
 inline int lsb(Bitboard b) {
     return __builtin_ctzll(b);
@@ -1223,29 +1410,58 @@ inline Bitboard movePositionBack(const Bitboard position, const Vector vector)
     return vector < 0 ? position << -vector : position >> vector;
 }
 
-inline Bitboard reversePosition(const Bitboard position)
+/*inline Bitboard reversePosition(const Bitboard position)
 {
     return reverseBits(position << 9);
+}*/
+
+inline Bitboard symmetricXPosition(const Bitboard position)
+{
+    const Bitboard b = 
+        ((position & FILES1234) << 5) |
+        ((position & FILES6789) >> 5);
+
+    const Bitboard b2 = 
+        ((b & FILES1267) << 2) |
+        ((b & FILES3489) >> 2);
+
+    return 
+        ((b2 & FILES1368) << 1) |
+        ((b2 & FILES2479) >> 1) |
+        (position & FILE_5);
 }
 
-inline Bitboard symmetricPosition(const Bitboard position)
+inline Bitboard symmetricYPosition(const Bitboard position)
 {
-    return
-            ((position & RANK_1) << COLUMN_COUNT_4) |
-            ((position & RANK_2) << COLUMN_COUNT_2) |
-            (position & RANK_3) |
-            ((position & RANK_4) >> COLUMN_COUNT_2) |
-            ((position & RANK_5) >> COLUMN_COUNT_4);
+    const Bitboard b = 
+        ((position & RANKS12) << COLUMN_COUNT_3) |
+        ((position & RANKS45) >> COLUMN_COUNT_3);
+
+    return 
+        ((b & RANKS14) << COLUMN_COUNT) |
+        ((b & RANKS25) >> COLUMN_COUNT) |
+        (position & RANK_3);
+    // return
+    //         ((position & RANK_1) << COLUMN_COUNT_4) |
+    //         ((position & RANK_2) << COLUMN_COUNT_2) |
+    //         (position & RANK_3) |
+    //         ((position & RANK_4) >> COLUMN_COUNT_2) |
+    //         ((position & RANK_5) >> COLUMN_COUNT_4);
+}
+
+inline Bitboard symmetricXYPosition(const Bitboard position)
+{
+    return symmetricXPosition(symmetricYPosition(position));
 }
 
 inline int getXPosition(const Bitboard position) {
-    if (position & RANKS1) {
+    if (position & RANKS12) {
         if (position & RANK_1) {
             return 0;
         } else {
             return 1;
         }
-    } else if (position & RANKS2) {
+    } else if (position & RANKS34) {
         if (position & RANK_3) {
             return 2;
         } else {
@@ -1259,7 +1475,7 @@ inline int getXPosition(const Bitboard position) {
 }
 
 inline int getYPosition(const Bitboard position) {
-    if (position & FILES1) {
+    if (position & FILES123) {
         if (position & FILE_1) {
             return 0;
         } else if (position & FILE_2) {
@@ -1267,7 +1483,7 @@ inline int getYPosition(const Bitboard position) {
         } else {
             return 2;
         }
-    } else if (position & FILES2) {
+    } else if (position & FILES456) {
         if (position & FILE_4) {
             return 3;
         } else if (position & FILE_5) {
@@ -1275,7 +1491,7 @@ inline int getYPosition(const Bitboard position) {
         } else {
             return 5;
         }
-    } else if (position & FILES3) {
+    } else if (position & FILES789) {
         if (position & FILE_7) {
             return 6;
         } else if (position & FILE_8) {
@@ -1288,8 +1504,8 @@ inline int getYPosition(const Bitboard position) {
     return -1;
 }
 
-const Bitboard SYM_INITIAL_WHITE_POSITION = symmetricPosition(INITIAL_BLACK_POSITION);
-const Bitboard SYM_INITIAL_BLACK_POSITION = symmetricPosition(INITIAL_WHITE_POSITION);
+const Bitboard SYM_INITIAL_WHITE_POSITION = symmetricYPosition(INITIAL_BLACK_POSITION);
+const Bitboard SYM_INITIAL_BLACK_POSITION = symmetricYPosition(INITIAL_WHITE_POSITION);
 
 constexpr int LAKA_MB =
         (1 << 0)         +              (1 << 1)         +         (1 << 2) +

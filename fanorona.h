@@ -5,6 +5,13 @@
 #include <iostream>
 #include "bitboard.h"
 
+// Déclaration avancée seulement : PieceMoveSession est définie dans move.h,
+// qui inclut lui-même fanorona.h - Fanorona::toString n'en a besoin que par
+// pointeur (voir plus bas), donc pas de dépendance circulaire à résoudre ici.
+// L'implémentation (fanorona.cpp) inclut move.h pour accéder à sa définition
+// complète.
+struct PieceMoveSession;
+
 class Fanorona
 {
 public:
@@ -264,8 +271,16 @@ public:
      * @param cursor
      *        case à mettre en surbrillance (fond blanc, ANSI) - utilisé par
      *        le mode "curseur" de l'affichage live (voir uci.cpp).
+     *
+     * @param bestMove
+     *        si non nul, remplace (en vert, ANSI) l'affichage de chaque case
+     *        parcourue par la session AVANT son dernier pas (case d'origine
+     *        comprise, à la place de la pièce) par une flèche indiquant la
+     *        direction empruntée depuis cette case - voir uci.cpp, où
+     *        LiveDisplayStreambuf ne la fournit que tant que la dernière
+     *        ligne affichée est une ligne "bestmove ...".
      */
-    std::string toString(bool colorize = false, Bitboard movablePositions = 0ull, Bitboard cursor = 0ull) const;
+    std::string toString(bool colorize = false, Bitboard movablePositions = 0ull, Bitboard cursor = 0ull, const PieceMoveSession* bestMove = nullptr) const;
 
     bool operator!=(const Fanorona& f) {
         return
@@ -563,13 +578,13 @@ inline Bitboard Fanorona::removedPieces<MODE_VELA>(const Bitboard position, cons
 {
     if (percute) {
         return
-                movePosition(movePosition(position, vector), vector) &
-                (currentPlayerBlack ? whiteBitboard : blackBitboard);
-    } else {
-        return
-                movePosition(position, -vector) &
-                (currentPlayerBlack ? whiteBitboard : blackBitboard);
+            movePosition(movePosition(position, vector), vector) &
+            (currentPlayerBlack ? whiteBitboard : blackBitboard);
     }
+    
+    return
+        movePosition(position, -vector) &
+        (currentPlayerBlack ? whiteBitboard : blackBitboard);
 }
 
 template<>
@@ -601,23 +616,23 @@ inline Bitboard Fanorona::removedPieces<MODE_RIATRA>(const Bitboard position, co
         const Bitboard blockers = movePositionBack(removedPieces & ~bitboardThem, vector);
 
         return blockers ? removedPieces & ~vectorAttacks[vector < 0 ? msb(blockers) : lsb(blockers)] : removedPieces;
-    } else {
-        const Bitboard* vectorAttacks = ATTACKS_BLOCKERS[vector > 1 ? 12 - vector : (vector > -2 ? 4 - vector : -4 - vector)];
-
-        const Bitboard removedPieces = vectorAttacks[lsb(position)];
-        const Bitboard blockers = movePosition(removedPieces & ~bitboardThem, vector);
-
-        return blockers ? removedPieces & ~vectorAttacks[vector > 0 ? msb(blockers) : lsb(blockers)] : removedPieces;
     }
+    
+    const Bitboard* vectorAttacks = ATTACKS_BLOCKERS[vector > 1 ? 12 - vector : (vector > -2 ? 4 - vector : -4 - vector)];
+
+    const Bitboard removedPieces = vectorAttacks[lsb(position)];
+    const Bitboard blockers = movePosition(removedPieces & ~bitboardThem, vector);
+
+    return blockers ? removedPieces & ~vectorAttacks[vector > 0 ? msb(blockers) : lsb(blockers)] : removedPieces;
 }
 
 inline Bitboard Fanorona::removedPieces(const Bitboard position, const Vector vector, const bool percute) const
 {
     // liste des pièces adverses éliminées par la pièce
     return getVela() ?
-           (velaBlack == currentPlayerBlack ?
+            (velaBlack == currentPlayerBlack ?
             removedPieces<MODE_VELA>(position, vector, percute) : 0) :
-           removedPieces<MODE_RIATRA>(position, vector, percute);
+            removedPieces<MODE_RIATRA>(position, vector, percute);
 }
 
 inline Bitboard Fanorona::addPieceAt(const Bitboard config, const Bitboard position) {

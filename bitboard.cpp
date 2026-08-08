@@ -8,16 +8,25 @@ Bitboard MAGIC_ATTACKS[2][MAX_MAGIC_POS_COUNT][MAX_MAGIC_COUNT];
 Bitboard MAGIC_ATTACKS_NUMBERS[2][MAX_MAGIC_POS_COUNT];
 Bitboard ATTACKS_BLOCKERS[9][54];
 
-std::string pretty(const Bitboard position) {
+std::string pretty(const Bitboard position, const bool colorize) {
+    constexpr const char* ANSI_CYAN = "\033[36m";
+    constexpr const char* ANSI_DIM = "\033[2m";
+    constexpr const char* ANSI_RESET = "\033[0m";
     std::string result = "";
 
     for (Bitboard i = ZARAN_DAKA_1; i <= ZARAN_DAKA_4; i <<= 1) {
         if (position & i) {
-            result += " @ ";
+            if (colorize) result += ANSI_CYAN;
+            result += " X ";
+            if (colorize) result += ANSI_RESET;
         } else if (i & LAKA) {
+            if (colorize) result += ANSI_DIM;
             result += " * ";
+            if (colorize) result += ANSI_RESET;
         } else {
+            if (colorize) result += ANSI_DIM;
             result += " + ";
+            if (colorize) result += ANSI_RESET;
         }
 
         if (i & FILE_9) {
@@ -29,18 +38,30 @@ std::string pretty(const Bitboard position) {
     return result;
 }
 
-std::string pretty(const Bitboard position1, const Bitboard position2) {
+std::string pretty(const Bitboard position1, const Bitboard position2, const bool colorize) {
+    constexpr const char* ANSI_CYAN = "\033[36m";
+    constexpr const char* ANSI_YELLOW = "\033[33m";
+    constexpr const char* ANSI_DIM = "\033[2m";
+    constexpr const char* ANSI_RESET = "\033[0m";
     std::string result = "";
 
     for (Bitboard i = ZARAN_DAKA_1; i <= ZARAN_DAKA_4; i <<= 1) {
         if (position1 & i) {
+            if (colorize) result += ANSI_CYAN;
             result += " B ";
+            if (colorize) result += ANSI_RESET;
         } else if (position2 & i) {
+            if (colorize) result += ANSI_YELLOW;
             result += " W ";
+            if (colorize) result += ANSI_RESET;
         } else if (i & LAKA) {
+            if (colorize) result += ANSI_DIM;
             result += " * ";
+            if (colorize) result += ANSI_RESET;
         } else {
+            if (colorize) result += ANSI_DIM;
             result += " + ";
+            if (colorize) result += ANSI_RESET;
         }
 
         if (i & FILE_9) {
